@@ -1,0 +1,89 @@
+export type TaskStatus =
+  | "pending"
+  | "in_progress"
+  | "paused"
+  | "failed"
+  | "completed"
+  | "canceled"
+  | "archived";
+
+export type Priority = "low" | "medium" | "high" | "urgent";
+
+export interface TaskStep {
+  id: string;
+  title: string;
+  status: "pending" | "doing" | "done" | "failed";
+  assignee: string | null;
+  depends_on: string[];
+  mutex_group: string | null;
+  completed_at: string | null;
+  error_at?: string | null;
+  error_code?: string | null;
+  error_message?: string | null;
+}
+
+export interface TaskFrontMatter {
+  schema_version: string;
+  revision: number;
+  task_id: string;
+  title: string;
+  description: string;
+  creator: string;
+  visibility: "private" | "public";
+  read_only_assignees?: string[];
+  created_at: string;
+  updated_at: string;
+  deadline: string | null;
+  priority: Priority;
+  status: TaskStatus;
+  last_error: string | null;
+  assignees: string[];
+  dependencies: string[];
+  tags: string[];
+  acceptance_status: string;
+  accepted_by: string | null;
+  accepted_at: string | null;
+  steps: TaskStep[];
+  readme_path?: string | null;
+}
+
+export interface ActiveIndexEntry {
+  task_id: string;
+  title: string;
+  status: TaskStatus;
+  priority: Priority;
+  deadline: string | null;
+  created_at: string;
+  updated_at: string;
+  assignees: string[];
+  path: string;
+  blocked: boolean;
+  block_reason: string | null;
+}
+
+export interface ActiveIndex {
+  version: string;
+  task_count: number;
+  last_updated: string;
+  tasks: ActiveIndexEntry[];
+}
+
+export interface RebuildState {
+  version: string;
+  /** 相对 tasksDir 的路径 -> 上次编入索引时的 mtime ms */
+  file_mtimes: Record<string, number>;
+  last_full_rebuild_at: string;
+}
+
+/** 当前对话锚定的任务（tasks/.task-session.json） */
+export type TaskSessionMode = "view" | "edit";
+
+export interface TaskSessionFocus {
+  version: string;
+  task_id: string;
+  mode: TaskSessionMode;
+  /** 首次聚焦该 task_id 的时间（同任务切换 view/edit 不重置） */
+  focused_at: string;
+  updated_at: string;
+}
+

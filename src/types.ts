@@ -87,3 +87,24 @@ export interface TaskSessionFocus {
   updated_at: string;
 }
 
+/** 告警模块输出的结构化项（供 /task alerts 与宿主消费） */
+export type TaskAlertLevel = "info" | "warning" | "critical";
+
+export interface TaskAlert {
+  level: TaskAlertLevel;
+  task_id: string;
+  title: string;
+  code: string;
+  message: string;
+  /** 可选：关联 deadline ISO（UTC Z） */
+  deadline?: string | null;
+}
+
+/** 自动路由：下一步可执行步骤建议 */
+export interface RunnableStepHint {
+  step_id: string;
+  title: string;
+  assignee: string | null;
+  mutex_group: string | null;
+}
+

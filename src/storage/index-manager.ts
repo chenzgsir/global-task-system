@@ -1,7 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { ActiveIndex, ActiveIndexEntry, RebuildState } from "../types.js";
+import type { ActiveIndex, ActiveIndexEntry, RebuildState, TaskStatus } from "../types.js";
 import { taskPaths } from "../config.js";
+import { computeDependencyBlock } from "../modules/route-scheduler.js";
 import { Task } from "./task.js";
 import { atomicWriteFile, ensureDir } from "../utils/fs-atomic.js";
 import { withTasksLock } from "../utils/lock.js";
@@ -16,6 +17,15 @@ function emptyIndex(): ActiveIndex {
     last_updated: nowUtcIso(),
     tasks: [],
   };
+}
+
+async function pathExists(p: string): Promise<boolean> {
+  try {
+    await fs.access(p);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export class IndexManager {
@@ -49,6 +59,23 @@ export class IndexManager {
     }
   }
 
+  async loadArchiveIndex(): Promise<ActiveIndex> {
+    try {
+      const raw = await fs.readFile(this.paths.archiveIndexPath, "utf8");
+      const data = JSON.parse(raw) as ActiveIndex;
+      if (!data.tasks || !Array.isArray(data.tasks)) return emptyIndex();
+      return {
+        ...data,
+        version: data.version ?? INDEX_VERSION,
+        task_count: data.tasks.length,
+      };
+    } catch (e: unknown) {
+      const err = e as NodeJS.ErrnoException;
+      if (err.code === "ENOENT") return emptyIndex();
+      throw e;
+    }
+  }
+
   private async writeActiveIndex(index: ActiveIndex): Promise<void> {
     const normalized: ActiveIndex = {
       ...index,
@@ -61,29 +88,41 @@ export class IndexManager {
     );
   }
 
-  private taskFilePath(taskId: string): string {
+  private async writeArchiveIndex(index: ActiveIndex): Promise<void> {
+    const normalized: ActiveIndex = {
+      ...index,
+      task_count: index.tasks.length,
+      last_updated: nowUtcIso(),
+    };
+    await atomicWriteFile(
+      this.paths.archiveIndexPath,
+      JSON.stringify(normalized, null, 2) + "\n"
+    );
+  }
+
+  private activeTaskFilePath(taskId: string): string {
     return path.join(this.paths.activeDir, `${taskId}.md`);
   }
 
-  /** 先落盘 .md，再更新 active_index（设计 2.5） */
-  async saveTask(task: Task): Promise<void> {
-    await this.ensureLayout();
-    const md = task.toMarkdown();
-    const filePath = this.taskFilePath(task.frontMatter.task_id);
-    await withTasksLock(this.paths.tasksDir, async () => {
-      await atomicWriteFile(filePath, md);
-      const index = await this.loadActiveIndex();
-      const entry = task.toIndexEntry();
-      const idx = index.tasks.findIndex((t) => t.task_id === entry.task_id);
-      if (idx >= 0) index.tasks[idx] = entry;
-      else index.tasks.push(entry);
-      await this.writeActiveIndex(index);
-      await this.touchRebuildStateForPath(`active/${task.frontMatter.task_id}.md`);
-    });
+  private archivedTaskFilePath(taskId: string): string {
+    return path.join(this.paths.archivedDir, `${taskId}.md`);
+  }
+
+  async locateTaskFile(taskId: string): Promise<"active" | "archived" | null> {
+    if (await pathExists(this.activeTaskFilePath(taskId))) return "active";
+    if (await pathExists(this.archivedTaskFilePath(taskId))) return "archived";
+    return null;
   }
 
   async readTask(taskId: string): Promise<Task | null> {
-    const filePath = this.taskFilePath(taskId);
+    const loc = await this.locateTaskFile(taskId);
+    const filePath =
+      loc === "active"
+        ? this.activeTaskFilePath(taskId)
+        : loc === "archived"
+          ? this.archivedTaskFilePath(taskId)
+          : null;
+    if (!filePath) return null;
     try {
       const raw = await fs.readFile(filePath, "utf8");
       return Task.parse(raw);
@@ -94,13 +133,168 @@ export class IndexManager {
     }
   }
 
+  /** 先落盘 .md，再更新索引（设计 2.5）；新任务仅写入 active/ */
+  async saveTask(task: Task): Promise<void> {
+    await this.ensureLayout();
+    const taskId = task.frontMatter.task_id;
+    const loc = await this.locateTaskFile(taskId);
+    const md = task.toMarkdown();
+
+    await withTasksLock(this.paths.tasksDir, async () => {
+      const filePath =
+        loc === "archived"
+          ? this.archivedTaskFilePath(taskId)
+          : this.activeTaskFilePath(taskId);
+
+      await atomicWriteFile(filePath, md);
+
+      if (loc === "archived") {
+        const aidx = await this.loadActiveIndex();
+        aidx.tasks = aidx.tasks.filter((t) => t.task_id !== taskId);
+        await this.writeActiveIndex(aidx);
+        const arc = await this.loadArchiveIndex();
+        const entry = task.toIndexEntry("archived");
+        const ix = arc.tasks.findIndex((t) => t.task_id === entry.task_id);
+        if (ix >= 0) arc.tasks[ix] = entry;
+        else arc.tasks.push(entry);
+        await this.writeArchiveIndex(arc);
+      } else {
+        const arc = await this.loadArchiveIndex();
+        arc.tasks = arc.tasks.filter((t) => t.task_id !== taskId);
+        await this.writeArchiveIndex(arc);
+        const aidx = await this.loadActiveIndex();
+        const entry = task.toIndexEntry("active");
+        const ix = aidx.tasks.findIndex((t) => t.task_id === entry.task_id);
+        if (ix >= 0) aidx.tasks[ix] = entry;
+        else aidx.tasks.push(entry);
+        await this.writeActiveIndex(aidx);
+      }
+
+      await this.recomputeBlockedFlagsUnlocked();
+      const rel =
+        loc === "archived"
+          ? `archived/${taskId}.md`
+          : `active/${taskId}.md`;
+      await this.touchRebuildStateForPath(rel);
+    });
+  }
+
+  /**
+   * 将 active 下任务移至 archived/，维护双索引（completed|canceled → archived）。
+   */
+  async archiveTask(taskId: string): Promise<{ ok: boolean; message: string }> {
+    await this.ensureLayout();
+    return withTasksLock(this.paths.tasksDir, async () => {
+      const loc = await this.locateTaskFile(taskId);
+      if (loc !== "active") {
+        return {
+          ok: false,
+          message:
+            loc === "archived"
+              ? `任务已在归档目录：${taskId}`
+              : `任务不存在：${taskId}`,
+        };
+      }
+      const raw = await fs.readFile(this.activeTaskFilePath(taskId), "utf8");
+      const task = Task.parse(raw);
+      const st = task.frontMatter.status;
+      if (st !== "completed" && st !== "canceled") {
+        return {
+          ok: false,
+          message: `仅 completed 或 canceled 可归档，当前为 ${st}`,
+        };
+      }
+      const next = task.bumpRevision({ status: "archived" });
+      const dest = this.archivedTaskFilePath(taskId);
+      await atomicWriteFile(dest, next.toMarkdown());
+      try {
+        await fs.unlink(this.activeTaskFilePath(taskId));
+      } catch (e: unknown) {
+        const err = e as NodeJS.ErrnoException;
+        if (err.code !== "ENOENT") throw e;
+      }
+      await this.removeStepLocksForTask(taskId);
+
+      const aidx = await this.loadActiveIndex();
+      aidx.tasks = aidx.tasks.filter((t) => t.task_id !== taskId);
+      await this.writeActiveIndex(aidx);
+
+      const arc = await this.loadArchiveIndex();
+      const entry = next.toIndexEntry("archived");
+      const ix = arc.tasks.findIndex((t) => t.task_id === entry.task_id);
+      if (ix >= 0) arc.tasks[ix] = entry;
+      else arc.tasks.push(entry);
+      await this.writeArchiveIndex(arc);
+
+      await this.recomputeBlockedFlagsUnlocked();
+      await this.touchRebuildStateForPath(`archived/${taskId}.md`);
+      return { ok: true, message: `已归档任务 ${taskId}（archived/${taskId}.md）` };
+    });
+  }
+
+  private async removeStepLocksForTask(taskId: string): Promise<void> {
+    let names: string[] = [];
+    try {
+      names = await fs.readdir(this.paths.activeDir);
+    } catch {
+      return;
+    }
+    const prefix = `${taskId}.step-`;
+    for (const n of names) {
+      if (n.startsWith(prefix) && n.endsWith(".lock")) {
+        try {
+          await fs.unlink(path.join(this.paths.activeDir, n));
+        } catch {
+          /* 忽略 */
+        }
+      }
+    }
+  }
+
+  private async recomputeBlockedFlagsUnlocked(): Promise<void> {
+    const activeIdx = await this.loadActiveIndex();
+    const archiveIdx = await this.loadArchiveIndex();
+    const statusMap = new Map<string, TaskStatus>();
+    for (const e of activeIdx.tasks) statusMap.set(e.task_id, e.status);
+    for (const e of archiveIdx.tasks) statusMap.set(e.task_id, e.status);
+
+    const newTasks: ActiveIndexEntry[] = [];
+    for (const e of activeIdx.tasks) {
+      const t = await this.readTask(e.task_id);
+      if (!t) {
+        newTasks.push({ ...e, blocked: false, block_reason: null });
+        continue;
+      }
+      const fm = t.frontMatter;
+      const { blocked, block_reason } = computeDependencyBlock(
+        fm.dependencies,
+        statusMap
+      );
+      newTasks.push({
+        ...e,
+        title: fm.title,
+        status: fm.status,
+        priority: fm.priority,
+        deadline: fm.deadline,
+        updated_at: fm.updated_at,
+        assignees: [...fm.assignees],
+        blocked,
+        block_reason,
+      });
+    }
+    await this.writeActiveIndex({ ...activeIdx, tasks: newTasks });
+  }
+
   async deleteTask(
     taskId: string,
     options: { force?: boolean } = {}
   ): Promise<{ ok: boolean; message: string }> {
     await this.ensureLayout();
-    const filePath = this.taskFilePath(taskId);
     return withTasksLock(this.paths.tasksDir, async () => {
+      const loc = await this.locateTaskFile(taskId);
+      if (!loc) {
+        return { ok: false, message: `任务不存在：${taskId}` };
+      }
       const existing = await this.readTask(taskId);
       if (!existing) {
         return { ok: false, message: `任务不存在：${taskId}` };
@@ -118,15 +312,27 @@ export class IndexManager {
             `任务状态为 ${st}，默认禁止删除。请使用 /task delete ${taskId} --force`,
         };
       }
+      const filePath =
+        loc === "active"
+          ? this.activeTaskFilePath(taskId)
+          : this.archivedTaskFilePath(taskId);
       try {
         await fs.unlink(filePath);
       } catch (e: unknown) {
         const err = e as NodeJS.ErrnoException;
         if (err.code !== "ENOENT") throw e;
       }
-      const index = await this.loadActiveIndex();
-      index.tasks = index.tasks.filter((t) => t.task_id !== taskId);
-      await this.writeActiveIndex(index);
+      if (loc === "active") {
+        await this.removeStepLocksForTask(taskId);
+        const aidx = await this.loadActiveIndex();
+        aidx.tasks = aidx.tasks.filter((t) => t.task_id !== taskId);
+        await this.writeActiveIndex(aidx);
+      } else {
+        const arc = await this.loadArchiveIndex();
+        arc.tasks = arc.tasks.filter((t) => t.task_id !== taskId);
+        await this.writeArchiveIndex(arc);
+      }
+      await this.recomputeBlockedFlagsUnlocked();
       return { ok: true, message: `已删除任务 ${taskId}` };
     });
   }
@@ -137,13 +343,28 @@ export class IndexManager {
     scope?: "active" | "archive" | "all";
   }): Promise<{ message: string; count: number }> {
     const scope = options.scope ?? "active";
-    if (scope !== "active") {
-      return {
-        message: "V0.1 仅支持 scope=active 的索引重建",
-        count: 0,
-      };
-    }
     await this.ensureLayout();
+
+    if (scope === "active") {
+      return this.rebuildActiveOnly(options);
+    }
+    if (scope === "archive") {
+      return this.rebuildArchiveOnly(options);
+    }
+    const a = await this.rebuildActiveOnly(options);
+    const b = await this.rebuildArchiveOnly(options);
+    return {
+      message:
+        `[rebuild-index] all: active ${a.count} + archive ${b.count} 条` +
+        (options.dryRun ? " [dry-run，未写入]" : ""),
+      count: a.count + b.count,
+    };
+  }
+
+  private async rebuildActiveOnly(options: {
+    dryRun?: boolean;
+    fast?: boolean;
+  }): Promise<{ message: string; count: number }> {
     return withTasksLock(this.paths.tasksDir, async () => {
       const files = await fs.readdir(this.paths.activeDir);
       const mdFiles = files.filter((f) => f.endsWith(".md"));
@@ -170,13 +391,13 @@ export class IndexManager {
 
         const raw = await fs.readFile(full, "utf8");
         const task = Task.parse(raw);
-        nextTasks.push(task.toIndexEntry());
+        nextTasks.push(task.toIndexEntry("active"));
         state.file_mtimes[rel] = mtimeMs;
       }
 
       const message =
         `[rebuild-index] active: ${nextTasks.length} 条` +
-        (options.fast && usedFast ? "（已启用 --fast 跳过未改 mtime）" : "（全量扫描）") +
+        (options.fast && usedFast ? "（已启用 --fast）" : "（全量扫描）") +
         (options.dryRun ? " [dry-run，未写入]" : "");
 
       if (!options.dryRun) {
@@ -188,6 +409,62 @@ export class IndexManager {
         });
         state.last_full_rebuild_at = nowUtcIso();
         await this.saveRebuildState(state);
+        await this.recomputeBlockedFlagsUnlocked();
+      }
+
+      return { message, count: nextTasks.length };
+    });
+  }
+
+  private async rebuildArchiveOnly(options: {
+    dryRun?: boolean;
+    fast?: boolean;
+  }): Promise<{ message: string; count: number }> {
+    return withTasksLock(this.paths.tasksDir, async () => {
+      const files = await fs.readdir(this.paths.archivedDir);
+      const mdFiles = files.filter((f) => f.endsWith(".md"));
+      const prev = await this.loadArchiveIndex();
+      const state = await this.loadRebuildState();
+      const nextTasks: ActiveIndexEntry[] = [];
+      let usedFast = false;
+
+      for (const name of mdFiles) {
+        const rel = `archived/${name}`;
+        const full = path.join(this.paths.archivedDir, name);
+        const stat = await fs.stat(full);
+        const mtimeMs = stat.mtimeMs;
+        const taskId = name.replace(/\.md$/, "");
+
+        if (options.fast && state.file_mtimes[rel] === mtimeMs) {
+          const kept = prev.tasks.find((t) => t.task_id === taskId);
+          if (kept) {
+            nextTasks.push(kept);
+            usedFast = true;
+            continue;
+          }
+        }
+
+        const raw = await fs.readFile(full, "utf8");
+        const task = Task.parse(raw);
+        nextTasks.push(task.toIndexEntry("archived"));
+        state.file_mtimes[rel] = mtimeMs;
+      }
+
+      const message =
+        `[rebuild-index] archive: ${nextTasks.length} 条` +
+        (options.fast && usedFast ? "（已启用 --fast）" : "（全量扫描）") +
+        (options.dryRun ? " [dry-run，未写入]" : "");
+
+      if (!options.dryRun) {
+        await this.writeArchiveIndex({
+          version: INDEX_VERSION,
+          task_count: nextTasks.length,
+          last_updated: nowUtcIso(),
+          tasks: nextTasks,
+        });
+        state.last_full_rebuild_at = nowUtcIso();
+        await this.saveRebuildState(state);
+        await this.recomputeBlockedFlagsUnlocked();
       }
 
       return { message, count: nextTasks.length };

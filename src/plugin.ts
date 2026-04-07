@@ -117,7 +117,7 @@ export async function handleSlashCommand(
 }
 
 const TASK_COMMAND_DESCRIPTION =
-  "全局任务：new/show/edit 写焦点+bootstrap；有路由时 openclaw agent /new+上下文，否则 host_actions；quit、delete、rebuild-index";
+  "全局任务：CRUD/生命周期 pause·resume·cancel·retry·archive/update/step/log/logs；alerts·next；show 含步骤与负责人；list --archive；rebuild-index；焦点+bootstrap 与 host_actions/agent";
 
 /**
  * OpenClaw 入口：必须使用 register(api) 并调用 api.registerCommand。
@@ -145,7 +145,7 @@ export const activate = register;
 
 const globalTaskSystemPlugin = {
   id: "global-task-system",
-  version: "0.1.0",
+  version: "0.2.0",
   activate,
   register,
   handleSlashCommand,

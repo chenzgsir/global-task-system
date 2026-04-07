@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { taskPaths } from "../src/config.js";
 import { executeTaskCommand } from "../src/commands/task-commands.js";
+import { IndexManager } from "../src/storage/index-manager.js";
 import { readTaskSession } from "../src/storage/task-session.js";
 
 describe("executeTaskCommand", () => {
@@ -66,6 +67,65 @@ describe("executeTaskCommand", () => {
     const quit = await executeTaskCommand("/task quit", ctx);
     expect(quit.text).toContain("已结束任务会话");
     expect(await readTaskSession(tmp)).toBeNull();
+
+    await executeTaskCommand(`/task delete ${id} --force`, ctx);
+  });
+
+  it("show 输出步骤与负责人；logs 只读 tail 与 sender 筛选", async () => {
+    const ctx = { workspaceRoot: tmp, creator: "user:tester" };
+    const n = await executeTaskCommand("/task new 多 Agent 可见性", ctx);
+    const id = n.text
+      .split("\n")
+      .find((l) => l.startsWith("- ID:"))!
+      .replace("- ID:", "")
+      .trim();
+
+    const im = new IndexManager(tmp);
+    const task = await im.readTask(id);
+    expect(task).toBeTruthy();
+    const withSteps = task!.bumpRevision({
+      steps: [
+        {
+          id: "s1",
+          title: "子任务 A",
+          status: "doing",
+          assignee: "agent:alpha",
+          depends_on: [],
+          mutex_group: null,
+          completed_at: null,
+        },
+        {
+          id: "s2",
+          title: "子任务 B",
+          status: "pending",
+          assignee: "agent:beta",
+          depends_on: [],
+          mutex_group: null,
+          completed_at: null,
+        },
+      ],
+    });
+    await im.saveTask(withSteps);
+
+    const show = await executeTaskCommand(`/task show ${id}`, ctx);
+    expect(show.text).toContain("步骤进度");
+    expect(show.text).toContain("s1");
+    expect(show.text).toContain("agent:alpha");
+
+    await executeTaskCommand(
+      `/task log ${id} 开始处理 --sender=agent:alpha`,
+      ctx
+    );
+    const logs = await executeTaskCommand(`/task logs ${id} --tail=5`, ctx);
+    expect(logs.host_actions).toBeUndefined();
+    expect(logs.text).toContain("agent:alpha");
+    expect(logs.text).toContain("开始处理");
+
+    const logsBeta = await executeTaskCommand(
+      `/task logs ${id} --sender=agent:beta --tail=10`,
+      ctx
+    );
+    expect(logsBeta.text).toContain("暂无匹配");
 
     await executeTaskCommand(`/task delete ${id} --force`, ctx);
   });

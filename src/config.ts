@@ -21,5 +21,10 @@ export function taskPaths(workspaceRoot: string) {
     rebuildStatePath: path.join(tasksDir, ".rebuild-state.json"),
     taskSessionPath: path.join(tasksDir, ".task-session.json"),
     openclawTaskBootstrapPath: path.join(tasksDir, ".openclaw-task-bootstrap.md"),
+    taskLogsRoot: path.join(workspaceRoot, "task-logs"),
   };
+}
+
+export function taskLogDir(workspaceRoot: string, taskId: string): string {
+  return path.join(taskPaths(workspaceRoot).taskLogsRoot, taskId);
 }

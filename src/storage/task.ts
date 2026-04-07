@@ -131,11 +131,12 @@ export class Task {
     return this.bumpRevision({ status });
   }
 
-  toIndexPath(): string {
-    return `active/${this.frontMatter.task_id}.md`;
+  toIndexPath(kind: "active" | "archived" = "active"): string {
+    const id = this.frontMatter.task_id;
+    return kind === "archived" ? `archived/${id}.md` : `active/${id}.md`;
   }
 
-  toIndexEntry(): import("../types.js").ActiveIndexEntry {
+  toIndexEntry(kind: "active" | "archived" = "active"): import("../types.js").ActiveIndexEntry {
     const fm = this.frontMatter;
     return {
       task_id: fm.task_id,
@@ -146,7 +147,7 @@ export class Task {
       created_at: fm.created_at,
       updated_at: fm.updated_at,
       assignees: [...fm.assignees],
-      path: this.toIndexPath(),
+      path: this.toIndexPath(kind),
       blocked: false,
       block_reason: null,
     };

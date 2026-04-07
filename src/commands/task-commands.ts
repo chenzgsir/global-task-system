@@ -1,4 +1,21 @@
-import type { Priority } from "../types.js";
+import type {
+  Priority,
+  TaskFrontMatter,
+  TaskStatus,
+  TaskStep,
+} from "../types.js";
+import { collectIndexAlerts, formatAlertsMarkdown } from "../modules/alerts.js";
+import {
+  allStepsDone,
+  anyStepDoing,
+  computeDependencyBlock,
+  listRunnableSteps,
+} from "../modules/route-scheduler.js";
+import { nextStatusForOp } from "../modules/status-tracker.js";
+import {
+  applyTaskMetadataPatch,
+  parseCommaList,
+} from "../modules/task-crud.js";
 import { resolveWorkspaceRoot } from "../config.js";
 import {
   GLOBAL_TASK_HOST_ACTION_SCHEMA,
@@ -12,14 +29,20 @@ import {
 } from "../openclaw-agent-send.js";
 import { IndexManager } from "../storage/index-manager.js";
 import {
+  appendTaskLogLine,
+  readTaskLogTail,
+} from "../storage/task-log.js";
+import {
   clearTaskSession,
   readTaskSession,
   setTaskSession,
   writeOpenclawTaskBootstrapFile,
 } from "../storage/task-session.js";
 import { Task } from "../storage/task.js";
+import { nowUtcIso } from "../utils/time.js";
 import { newTaskId } from "../utils/uuid.js";
 import { parseFlags, tokenizeCommandLine } from "./parse-args.js";
+import { resolveTaskId } from "./resolve-task-id.js";
 
 export type { TaskCommandResult } from "../host-actions.js";
 export type { AgentSendRouting } from "../openclaw-agent-send.js";
@@ -69,6 +92,16 @@ async function focusTaskAndRequestHostNewSession(
   text: string,
   opts?: { appendFocusedAtLine?: boolean }
 ): Promise<TaskCommandResult> {
+  const loc = await new IndexManager(root).locateTaskFile(
+    task.frontMatter.task_id
+  );
+  if (loc === "archived") {
+    return ok(
+      text +
+        "\n\n（任务已归档，context_files 仍指向 active 路径时请手动打开 archived 文件。）"
+    );
+  }
+
   const focus = await setTaskSession(root, {
     task_id: task.frontMatter.task_id,
     mode,
@@ -119,9 +152,11 @@ function formatListRow(e: {
   priority: string;
   deadline: string | null;
   updated_at: string;
+  blocked?: boolean;
 }): string {
   const dl = e.deadline ?? "-";
-  return `${e.task_id} | ${e.status} | ${e.priority} | 截止:${dl} | ${e.title}`;
+  const blk = e.blocked ? " [阻塞]" : "";
+  return `${e.task_id} | ${e.status} | ${e.priority} | 截止:${dl} | ${e.title}${blk}`;
 }
 
 function parseDeadline(raw: string | undefined): string | null {
@@ -136,6 +171,155 @@ function normalizePriority(raw: string | undefined): Priority | undefined {
   const p = raw.toLowerCase();
   if (p === "low" || p === "medium" || p === "high" || p === "urgent") return p;
   return undefined;
+}
+
+function formatStepsProgressMarkdown(steps: TaskStep[]): string {
+  if (steps.length === 0) {
+    return (
+      "## 步骤进度\n" +
+      "（暂无步骤；可在任务 YAML `steps` 中维护，或由编排流程写入。）\n"
+    );
+  }
+  const rows = steps.map((s) => {
+    const who = s.assignee ?? "—";
+    const when =
+      s.status === "done" && s.completed_at
+        ? ` 完成于 ${s.completed_at}`
+        : s.status === "failed" && s.error_at
+          ? ` 失败于 ${s.error_at}`
+          : "";
+    const err =
+      s.status === "failed" && s.error_message
+        ? ` \`${s.error_message.replace(/`/g, "'")}\``
+        : "";
+    return `- \`${s.id}\` **${s.title}** — \`${s.status}\` — 负责人:${who}${when}${err}`;
+  });
+  return "## 步骤进度\n\n" + rows.join("\n") + "\n";
+}
+
+function parseLogTailFlag(
+  raw: string | boolean | undefined,
+  defaultVal: number
+): number {
+  if (raw === undefined || raw === true) return defaultVal;
+  if (typeof raw === "string") {
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isNaN(n) && n > 0) return Math.min(n, 500);
+  }
+  return defaultVal;
+}
+
+function parseStepStatus(
+  raw: string | undefined
+): TaskStep["status"] | undefined {
+  if (!raw) return undefined;
+  const s = raw.toLowerCase();
+  if (s === "pending" || s === "doing" || s === "done" || s === "failed") return s;
+  return undefined;
+}
+
+async function buildStatusMap(im: IndexManager): Promise<Map<string, TaskStatus>> {
+  const [a, ar] = await Promise.all([im.loadActiveIndex(), im.loadArchiveIndex()]);
+  const m = new Map<string, TaskStatus>();
+  for (const e of a.tasks) m.set(e.task_id, e.status);
+  for (const e of ar.tasks) m.set(e.task_id, e.status);
+  return m;
+}
+
+function applyStepChange(
+  task: Task,
+  stepId: string,
+  patch: {
+    status?: TaskStep["status"];
+    assignee?: string | null;
+    error_message?: string | null;
+    error_code?: string | null;
+  }
+): { task: Task } | { error: string } {
+  const fm = task.frontMatter;
+  const idx = fm.steps.findIndex((s) => s.id === stepId);
+  if (idx < 0) return { error: `未找到步骤：${stepId}` };
+
+  const cur = fm.steps[idx]!;
+  const nextStep: TaskStep = { ...cur };
+
+  if (patch.status !== undefined) {
+    if (patch.status === "doing") {
+      const stepById = new Map(fm.steps.map((s) => [s.id, s]));
+      for (const depId of nextStep.depends_on) {
+        const dep = stepById.get(depId);
+        if (!dep || dep.status !== "done") {
+          return {
+            error: `步骤 ${stepId} 的依赖「${depId}」未完成，不能置为 doing`,
+          };
+        }
+      }
+      const g = nextStep.mutex_group;
+      if (g) {
+        const conflict = fm.steps.some(
+          (s) =>
+            s.id !== stepId && s.mutex_group === g && s.status === "doing"
+        );
+        if (conflict) {
+          return {
+            error: `互斥组「${g}」内已有步骤为 doing，无法并行开始本步骤`,
+          };
+        }
+      }
+    }
+    nextStep.status = patch.status;
+    if (patch.status === "done") {
+      nextStep.completed_at = nowUtcIso();
+      nextStep.error_at = null;
+      nextStep.error_code = null;
+      nextStep.error_message = null;
+    }
+    if (patch.status === "failed") {
+      nextStep.error_at = nowUtcIso();
+      if (patch.error_message) nextStep.error_message = patch.error_message;
+      if (patch.error_code) nextStep.error_code = patch.error_code;
+      nextStep.completed_at = null;
+    }
+    if (patch.status === "pending" || patch.status === "doing") {
+      nextStep.completed_at = null;
+    }
+  }
+
+  if (patch.assignee !== undefined) {
+    nextStep.assignee = patch.assignee;
+  }
+  if (patch.error_message !== undefined && nextStep.status === "failed") {
+    nextStep.error_message = patch.error_message;
+  }
+  if (patch.error_code !== undefined && nextStep.status === "failed") {
+    nextStep.error_code = patch.error_code;
+  }
+
+  const newSteps = [...fm.steps];
+  newSteps[idx] = nextStep;
+
+  let nextStatus = fm.status;
+  if (nextStep.status === "failed") {
+    nextStatus = "failed";
+  } else if (allStepsDone({ ...fm, steps: newSteps })) {
+    nextStatus = "completed";
+  } else if (anyStepDoing({ ...fm, steps: newSteps })) {
+    if (nextStatus === "pending" || nextStatus === "paused") {
+      nextStatus = "in_progress";
+    }
+  }
+
+  const partial: Partial<TaskFrontMatter> = { steps: newSteps, status: nextStatus };
+  if (nextStatus === "failed" && patch.error_message) {
+    partial.last_error = patch.error_message;
+  }
+  if (nextStatus === "completed" || nextStatus === "in_progress") {
+    if (fm.last_error && nextStatus === "completed") {
+      partial.last_error = null;
+    }
+  }
+
+  return { task: task.bumpRevision(partial) };
 }
 
 export async function executeTaskCommand(
@@ -213,7 +397,10 @@ export async function executeTaskCommand(
   }
 
   if (sub === "list") {
-    const index = await im.loadActiveIndex();
+    const useArchive = flags.archive === true;
+    const index = useArchive
+      ? await im.loadArchiveIndex()
+      : await im.loadActiveIndex();
     let rows = [...index.tasks];
     if (typeof flags.status === "string") {
       rows = rows.filter((t) => t.status === flags.status);
@@ -225,8 +412,11 @@ export async function executeTaskCommand(
       const a = flags.assignee;
       rows = rows.filter((t) => t.assignees.some((x) => x.includes(a)));
     }
-    if (rows.length === 0) return ok("（无匹配任务）");
-    const header = `共 ${rows.length} 条（task_count=${index.task_count}）\n`;
+    if (rows.length === 0) {
+      return ok(useArchive ? "（归档索引中无匹配任务）" : "（无匹配任务）");
+    }
+    const label = useArchive ? "归档" : "活跃";
+    const header = `【${label}】共 ${rows.length} 条（task_count=${index.task_count}）\n`;
     return ok(header + rows.map((e) => formatListRow(e)).join("\n"));
   }
 
@@ -254,6 +444,7 @@ export async function executeTaskCommand(
       `priority: ${fm.priority}`,
       `deadline: ${fm.deadline ?? "null"}`,
       `assignees: ${JSON.stringify(fm.assignees)}`,
+      `dependencies: ${JSON.stringify(fm.dependencies)}`,
       `revision: ${fm.revision}`,
       `updated_at: ${fm.updated_at}`,
     ].join("\n");
@@ -263,11 +454,17 @@ export async function executeTaskCommand(
       !full && task.body.length > 800
         ? "\n\n…（省略正文，使用 --full 查看全部）"
         : "";
+    const stepsMd = formatStepsProgressMarkdown(fm.steps);
     const detail =
-      `## 任务详情\n\`\`\`yaml\n${yamlPreview}\n\`\`\`\n\n## 正文\n${body}${more}\n\n` +
+      `## 任务详情\n\`\`\`yaml\n${yamlPreview}\n\`\`\`\n\n${stepsMd}\n## 正文\n${body}${more}\n\n` +
       "---\n" +
       "已更新焦点（view）；将尝试 openclaw agent 新建会话并加载上下文，或返回 host_actions。\n" +
+      "执行日志（按 Agent）：`/task logs <任务ID> [--sender=agent:x]`。\n" +
       "结束：/task quit";
+    const loc = await im.locateTaskFile(fullId);
+    if (loc === "archived") {
+      return ok(detail + "\n\n（已归档：tasks/archived/" + fullId + ".md）");
+    }
     return focusTaskAndRequestHostNewSession(ctx, root, task, "view", detail);
   }
 
@@ -287,6 +484,16 @@ export async function executeTaskCommand(
     const fullId = resolved.id;
     const task = await im.readTask(fullId);
     if (!task) return ok(`未找到任务文件：${fullId}`);
+    const loc = await im.locateTaskFile(fullId);
+    if (loc === "archived") {
+      return ok(
+        [
+          `任务已归档，建议仅查看：tasks/archived/${fullId}.md`,
+          `task_id: ${fullId}`,
+          `title: ${task.frontMatter.title}`,
+        ].join("\n")
+      );
+    }
     return focusTaskAndRequestHostNewSession(
       ctx,
       root,
@@ -339,34 +546,392 @@ export async function executeTaskCommand(
     return ok(r.message);
   }
 
+  if (sub === "pause") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法：/task pause <任务ID|前缀>");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const trans = nextStatusForOp(task.frontMatter.status, "pause");
+    if (!trans.ok) return ok(trans.message);
+    const next = task.bumpRevision({ status: trans.next });
+    await im.saveTask(next);
+    return ok(`已暂停任务 ${resolved.id}（${trans.next}）`);
+  }
+
+  if (sub === "resume") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法：/task resume <任务ID|前缀>");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const trans = nextStatusForOp(task.frontMatter.status, "resume");
+    if (!trans.ok) return ok(trans.message);
+    const next = task.bumpRevision({ status: trans.next });
+    await im.saveTask(next);
+    return ok(`已恢复任务 ${resolved.id}（${trans.next}）`);
+  }
+
+  if (sub === "cancel") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法：/task cancel <任务ID|前缀> [--reason=]");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const trans = nextStatusForOp(task.frontMatter.status, "cancel");
+    if (!trans.ok) return ok(trans.message);
+    const reason =
+      typeof flags.reason === "string" ? flags.reason.trim() : "";
+    const next = task.bumpRevision({
+      status: trans.next,
+      last_error: reason ? `canceled: ${reason}` : task.frontMatter.last_error,
+    });
+    await im.saveTask(next);
+    return ok(`已取消任务 ${resolved.id}` + (reason ? `（原因：${reason}）` : ""));
+  }
+
+  if (sub === "retry") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法：/task retry <任务ID|前缀> [stepId]");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const trans = nextStatusForOp(task.frontMatter.status, "retry");
+    if (!trans.ok) return ok(trans.message);
+    const stepId = positional[2]?.trim();
+    let steps = task.frontMatter.steps;
+    if (stepId) {
+      const has = steps.some((s) => s.id === stepId);
+      if (!has) return ok(`未找到步骤：${stepId}`);
+      steps = steps.map((s) =>
+        s.id === stepId && s.status === "failed"
+          ? {
+              ...s,
+              status: "pending" as const,
+              error_at: null,
+              error_code: null,
+              error_message: null,
+              completed_at: null,
+            }
+          : s
+      );
+    } else {
+      steps = steps.map((s) =>
+        s.status === "failed"
+          ? {
+              ...s,
+              status: "pending" as const,
+              error_at: null,
+              error_code: null,
+              error_message: null,
+              completed_at: null,
+            }
+          : s
+      );
+    }
+    const next = task.bumpRevision({
+      status: trans.next,
+      steps,
+      last_error: null,
+    });
+    await im.saveTask(next);
+    return ok(`已重试：任务 ${resolved.id} → in_progress`);
+  }
+
+  if (sub === "archive") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法：/task archive <任务ID|前缀>");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const r = await im.archiveTask(resolved.id);
+    return ok(r.message);
+  }
+
+  if (sub === "update") {
+    const id = positional[1]?.trim();
+    if (!id) {
+      return ok(
+        "用法：/task update <任务ID|前缀> [--title=] [--desc=] [--priority=] [--deadline=] [--tags=a,b] [--assign=] [--depends=id1,id2] [--visibility=] [--revision=N]"
+      );
+    }
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const loc = await im.locateTaskFile(resolved.id);
+    if (loc === "archived") {
+      return ok("已归档任务请使用专用流程恢复后再改（当前未实现 unarchive）");
+    }
+    if (typeof flags.revision === "string" && flags.revision.length > 0) {
+      const exp = Number(flags.revision);
+      if (!Number.isInteger(exp) || exp < 1) {
+        return ok("--revision 须为正整数");
+      }
+      if (task.frontMatter.revision !== exp) {
+        return ok(
+          `revision 冲突：期望 ${exp}，磁盘为 ${task.frontMatter.revision}，请重新读取后再改`
+        );
+      }
+    }
+    const patch: Parameters<typeof applyTaskMetadataPatch>[1] = {};
+    if (typeof flags.title === "string") patch.title = flags.title;
+    if (typeof flags.desc === "string") patch.description = flags.desc;
+    const pr = normalizePriority(
+      typeof flags.priority === "string" ? flags.priority : undefined
+    );
+    if (pr) patch.priority = pr;
+    if (typeof flags.deadline === "string") {
+      patch.deadline = parseDeadline(flags.deadline);
+    }
+    const tags = parseCommaList(
+      typeof flags.tags === "string" ? flags.tags : undefined
+    );
+    if (tags) patch.tags = tags;
+    const assignees = parseCommaList(
+      typeof flags.assign === "string" ? flags.assign : undefined
+    );
+    if (assignees) patch.assignees = assignees;
+    const depends = parseCommaList(
+      typeof flags.depends === "string" ? flags.depends : undefined
+    );
+    if (depends) patch.dependencies = depends;
+    if (flags.visibility === "public" || flags.visibility === "private") {
+      patch.visibility = flags.visibility;
+    }
+    if (Object.keys(patch).length === 0) {
+      return ok("未提供任何可更新字段（如 --title=）");
+    }
+    const next = applyTaskMetadataPatch(task, patch);
+    await im.saveTask(next);
+    return ok(
+      `已更新任务 ${resolved.id}，revision=${next.frontMatter.revision}`
+    );
+  }
+
+  if (sub === "step") {
+    const id = positional[1]?.trim();
+    const stepId = positional[2]?.trim();
+    if (!id || !stepId) {
+      return ok(
+        "用法：/task step <任务ID|前缀> <stepId> [--status=pending|doing|done|failed] [--assignee=] [--error_message=] [--error_code=]"
+      );
+    }
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const loc = await im.locateTaskFile(resolved.id);
+    if (loc === "archived") return ok("已归档任务不可改步骤");
+    const st = parseStepStatus(
+      typeof flags.status === "string" ? flags.status : undefined
+    );
+    const assigneeRaw = flags.assignee;
+    const assignee =
+      assigneeRaw === "" || assigneeRaw === null
+        ? null
+        : typeof assigneeRaw === "string"
+          ? assigneeRaw
+          : undefined;
+    const errMsg =
+      typeof flags.error_message === "string" ? flags.error_message : undefined;
+    const errCode =
+      typeof flags.error_code === "string" ? flags.error_code : undefined;
+    const r = applyStepChange(task, stepId, {
+      status: st,
+      assignee,
+      error_message: errMsg ?? null,
+      error_code: errCode ?? null,
+    });
+    if ("error" in r) return ok(r.error);
+    await im.saveTask(r.task);
+    return ok(
+      `已更新步骤 ${stepId}，任务状态=${r.task.frontMatter.status}，revision=${r.task.frontMatter.revision}`
+    );
+  }
+
+  if (sub === "log" || sub === "log-append") {
+    const id = positional[1]?.trim();
+    const message = positional.slice(2).join(" ").trim();
+    if (!id || !message) {
+      return ok(
+        "用法：/task log <任务ID|前缀> <一行日志内容> [--sender=agent:x]"
+      );
+    }
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const sender =
+      typeof flags.sender === "string" ? flags.sender : ctx.creator;
+    const { logPath } = await appendTaskLogLine({
+      workspaceRoot: root,
+      taskId: resolved.id,
+      message,
+      sender,
+    });
+    const rel = logPath.startsWith(root) ? logPath.slice(root.length + 1) : logPath;
+    return ok(`已追加日志：${rel}（未 bump revision）`);
+  }
+
+  if (sub === "logs") {
+    const id = positional[1]?.trim();
+    if (!id) {
+      return ok(
+        "用法：/task logs <任务ID|前缀> [--tail=40] [--date=YYYY-MM-DD] [--sender=agent:x]"
+      );
+    }
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const tail = parseLogTailFlag(flags.tail, 40);
+    const date =
+      typeof flags.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(flags.date)
+        ? flags.date
+        : undefined;
+    if (typeof flags.date === "string" && !date) {
+      return ok("--date 须为 YYYY-MM-DD");
+    }
+    const senderF =
+      typeof flags.sender === "string" && flags.sender.length > 0
+        ? flags.sender
+        : undefined;
+    const r = await readTaskLogTail({
+      workspaceRoot: root,
+      taskId: resolved.id,
+      date,
+      tailLines: tail,
+      senderFilter: senderF,
+    });
+    const head =
+      `## 任务日志 \`${resolved.id}\`` +
+      (date ? ` · ${date}` : "") +
+      (senderF ? ` · sender≈${senderF}` : "") +
+      ` · 至多 ${tail} 条\n\n`;
+    if (r.emptyReason) {
+      return ok(head + r.emptyReason);
+    }
+    if (r.entries.length === 0) {
+      return ok(head + "（暂无匹配日志条目）");
+    }
+    return ok(head + "```text\n" + r.text + "\n```");
+  }
+
+  if (sub === "alerts") {
+    const index = await im.loadActiveIndex();
+    const alerts = collectIndexAlerts(index.tasks);
+    return ok(formatAlertsMarkdown(alerts));
+  }
+
+  if (sub === "next") {
+    let id = positional[1]?.trim();
+    if (!id) {
+      const sess = await readTaskSession(root);
+      if (!sess) {
+        return ok("用法：/task next <任务ID|前缀>，或在会话内省略 ID");
+      }
+      id = sess.task_id;
+    }
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const sm = await buildStatusMap(im);
+    const { blocked, block_reason } = computeDependencyBlock(
+      task.frontMatter.dependencies,
+      sm
+    );
+    const lines: string[] = [
+      `## 路由建议：${resolved.id}`,
+      `- 任务状态: ${task.frontMatter.status}`,
+      `- 依赖阻塞: ${blocked ? block_reason : "无"}`,
+    ];
+    if (blocked) {
+      return ok(lines.join("\n"));
+    }
+    const runnable = listRunnableSteps(task.frontMatter);
+    if (runnable.length === 0) {
+      lines.push("- 无可调度 pending 步骤（或互斥/依赖未满足）");
+    } else {
+      lines.push("- 下一步可执行步骤：");
+      for (const h of runnable) {
+        lines.push(
+          `  - \`${h.step_id}\` ${h.title} assignee=${h.assignee ?? "-"} mutex=${h.mutex_group ?? "-"}`
+        );
+      }
+    }
+    return ok(lines.join("\n"));
+  }
+
+  if (sub === "export") {
+    const id = positional[1]?.trim();
+    const format = (positional[2] ?? "markdown").toLowerCase() as "markdown" | "json" | "csv";
+    if (!id) {
+      return ok("用法：/task export <任务ID|前缀> [markdown|json|csv] [--output=路径]\n默认输出 markdown 格式到当前会话");
+    }
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    const fm = task.frontMatter;
+    
+    if (format === "json") {
+      const json = JSON.stringify(fm, null, 2);
+      return ok(`## 导出结果（JSON）\n\`\`\`json\n${json}\n\`\`\`\n正文长度：${task.body.length} 字符`);
+    } else if (format === "csv") {
+      const rows = [
+        ["字段", "值"],
+        ["task_id", fm.task_id],
+        ["title", fm.title],
+        ["status", fm.status],
+        ["priority", fm.priority],
+        ["deadline", fm.deadline ?? ""],
+        ["creator", fm.creator ?? ""],
+        ["assignees", fm.assignees.join(",")],
+        ["created_at", fm.created_at],
+        ["updated_at", fm.updated_at],
+        ["revision", String(fm.revision)],
+      ];
+      const csv = rows.map(row => row.map(cell => `"${cell.replace(/"/g, '""')}"`).join(",")).join("\n");
+      return ok(`## 导出结果（CSV）\n\`\`\`csv\n${csv}\n\`\`\``);
+    } else {
+      // Markdown格式
+      const stepsMd = formatStepsProgressMarkdown(fm.steps);
+      const md = [
+        `# ${fm.title}`,
+        ``,
+        `## 元信息`,
+        `- 任务ID: ${fm.task_id}`,
+        `- 状态: ${fm.status}`,
+        `- 优先级: ${fm.priority}`,
+        `- 截止时间: ${fm.deadline ?? "未设置"}`,
+        `- 创建人: ${fm.creator ?? "未设置"}`,
+        `- 负责人: ${fm.assignees.join(", ") || "未设置"}`,
+        `- 创建时间: ${fm.created_at}`,
+        `- 更新时间: ${fm.updated_at}`,
+        `- 版本: ${fm.revision}`,
+        ``,
+        stepsMd,
+        `## 详情`,
+        task.body,
+      ].join("\n");
+      return ok(`## 导出结果（Markdown）\n\n${md}`);
+    }
+  }
+
   return ok(`未知子命令：${sub}\n${helpText()}`);
 }
 
-async function resolveTaskId(
-  im: IndexManager,
-  idOrPrefix: string
-): Promise<{ id: string } | { error: string }> {
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrPrefix)) {
-    const t = await im.readTask(idOrPrefix);
-    return t ? { id: idOrPrefix } : { error: `未找到任务：${idOrPrefix}` };
-  }
-  const index = await im.loadActiveIndex();
-  const matches = index.tasks.filter((t) => t.task_id.startsWith(idOrPrefix));
-  if (matches.length === 1) return { id: matches[0]!.task_id };
-  if (matches.length === 0) return { error: `未找到任务：${idOrPrefix}` };
-  return {
-    error:
-      `ID 前缀不唯一，请使用完整 UUID：\n${matches.map((m) => m.task_id).join("\n")}`,
-  };
-}
-
 function helpText(): string {
-  return `全局任务系统 V0.1
-/task new | show | edit → 写 .task-session.json + bootstrap；有路由时自动 openclaw agent（/new + 上下文），否则 host_actions
-/task list [--status=] [--priority=] [--assignee=]
-/task show [<任务ID|前缀>] [--full]
-/task edit [<任务ID|前缀>]
-/task quit | /task delete | /task rebuild-index
-配置：插件 agentSend（--to|--agent|--sessionId 之一）；环境 OPENCLAW_BIN、GLOBAL_TASK_AGENT_TIMEOUT_MS、GLOBAL_TASK_SYSTEM_SKIP_AGENT_SEND=1
+  return `全局任务系统 V0.2.1
+/task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
+/task pause | resume | cancel | retry | archive | update | step | log | logs | alerts | next | export
+状态与索引：pause/resume/retry/cancel/archive；update 支持 --revision 乐观锁；step 更新 YAML 步骤；log 写入 task-logs/（不 bump revision）
+logs：只读 tail 日志 [--tail=] [--date=] [--sender=]；show 含步骤进度与负责人
+next：依赖阻塞 + 可调度步骤（互斥组、depends_on）；alerts：截止逾期与 failed 扫描
+export：导出任务为 markdown|json|csv 格式
+配置：插件 agentSend；环境 OPENCLAW_BIN、GLOBAL_TASK_AGENT_TIMEOUT_MS、GLOBAL_TASK_SYSTEM_SKIP_AGENT_SEND=1
 宿主契约：global-task-system.requestNewSession（schema ${GLOBAL_TASK_HOST_ACTION_SCHEMA}）`;
 }

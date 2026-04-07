@@ -49,6 +49,9 @@ import {
   downloadTaskAttachment, 
   deleteTaskAttachment 
 } from "../storage/task-attachment.js";
+import { scanAbnormalTasks, autoRecoverTask } from "../modules/recovery.js";
+import { createFullBackup, restoreFromBackup } from "../modules/backup.js";
+import { checkTaskPermission, type PermissionAction } from "../modules/permissions.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -444,6 +447,11 @@ export async function executeTaskCommand(
     const fullId = resolved.id;
     const task = await im.readTask(fullId);
     if (!task) return ok(`未找到任务文件：${fullId}`);
+    // 权限检查
+    const perm = checkTaskPermission(task.frontMatter, ctx.creator, "view");
+    if (!perm.allowed) {
+      return ok(`权限不足：${perm.reason}`);
+    }
     const fm = task.frontMatter;
     const yamlPreview = [
       `task_id: ${fm.task_id}`,
@@ -492,6 +500,11 @@ export async function executeTaskCommand(
     const fullId = resolved.id;
     const task = await im.readTask(fullId);
     if (!task) return ok(`未找到任务文件：${fullId}`);
+    // 权限检查
+    const perm = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
+    if (!perm.allowed) {
+      return ok(`权限不足：${perm.reason}`);
+    }
     const loc = await im.locateTaskFile(fullId);
     if (loc === "archived") {
       return ok(
@@ -945,6 +958,15 @@ export async function executeTaskCommand(
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const taskId = resolved.id;
+    const task = await im.readTask(taskId);
+    if (!task) return ok(`未找到任务：${taskId}`);
+
+    // 权限检查
+    const permAction: PermissionAction = action === "upload" ? "add_attachment" : "view";
+    const perm = checkTaskPermission(task.frontMatter, ctx.creator, permAction);
+    if (!perm.allowed) {
+      return ok(`权限不足：${perm.reason}`);
+    }
 
     if (action === "upload") {
       const filePath = positional[3]?.trim();
@@ -1009,6 +1031,11 @@ export async function executeTaskCommand(
     }
 
     if (action === "delete") {
+      // 删除附件需要编辑权限
+      const permDelete = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
+      if (!permDelete.allowed) {
+        return ok(`权限不足：${permDelete.reason}`);
+      }
       const attId = positional[3]?.trim();
       if (!attId) {
         return ok("用法：/task attachment delete <任务ID> <附件ID>");
@@ -1018,6 +1045,53 @@ export async function executeTaskCommand(
     }
 
     return ok(`未知附件操作：${action}，支持 upload/list/download/delete`);
+  }
+
+  if (sub === "health") {
+    // 系统健康检查：扫描异常任务
+    const abnormal = await scanAbnormalTasks(im);
+    if (abnormal.length === 0) {
+      return ok("✅ 系统健康检查通过，无异常任务");
+    }
+    const rows = abnormal.map(t => 
+      `- ${t.task_id} | ${t.title} | ${t.abnormal_reason} | ${t.suggestion}`
+    );
+    return ok(
+      `⚠️  发现 ${abnormal.length} 个异常任务：\n` +
+      rows.join("\n") +
+      "\n\n可使用 /task recover <任务ID> 自动恢复异常任务"
+    );
+  }
+
+  if (sub === "recover") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法：/task recover <任务ID|前缀>");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    // 恢复任务需要编辑权限
+    const perm = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
+    if (!perm.allowed) return ok(`权限不足：${perm.reason}`);
+    const r = await autoRecoverTask(im, resolved.id);
+    return ok(r.message);
+  }
+
+  if (sub === "backup") {
+    const action = positional[1]?.toLowerCase();
+    if (action === "create" || !action) {
+      const keepDays = typeof flags.keep === "string" ? parseInt(flags.keep, 10) : 7;
+      const r = await createFullBackup(root, keepDays);
+      return ok(r.message);
+    }
+    if (action === "restore") {
+      const backupPath = positional[2]?.trim();
+      if (!backupPath) return ok("用法：/task backup restore <备份文件路径> [--overwrite]");
+      const overwrite = flags.overwrite === true;
+      const r = await restoreFromBackup(backupPath, root, overwrite);
+      return ok(r.message);
+    }
+    return ok("备份命令：\n/task backup create [--keep=7] 创建全量备份\n/task backup restore <备份路径> [--overwrite] 从备份恢复");
   }
 
   return ok(`未知子命令：${sub}\n${helpText()}`);
@@ -1031,14 +1105,17 @@ function formatFileSize(bytes: number): string {
 }
 
 function helpText(): string {
-  return `全局任务系统 V0.3.0
+  return `全局任务系统 V0.9.0
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
 /task pause | resume | cancel | retry | archive | update | step | log | logs | alerts | next | export
 /task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）
+/task health | recover 系统健康检查与异常任务恢复
+/task backup (create|restore) 全量备份与恢复
 状态与索引：pause/resume/retry/cancel/archive；update 支持 --revision 乐观锁；step 更新 YAML 步骤；log 写入 task-logs/（不 bump revision）
 logs：只读 tail 日志 [--tail=] [--date=] [--sender=]；show 含步骤进度与负责人
 next：依赖阻塞 + 可调度步骤（互斥组、depends_on）；alerts：截止逾期与 failed 扫描
 export：导出任务为 markdown|json|csv 格式
+权限控制：私有任务仅创建者和负责人可见，不同角色权限隔离
 配置：插件 agentSend；环境 OPENCLAW_BIN、GLOBAL_TASK_AGENT_TIMEOUT_MS、GLOBAL_TASK_SYSTEM_SKIP_AGENT_SEND=1
 宿主契约：global-task-system.requestNewSession（schema ${GLOBAL_TASK_HOST_ACTION_SCHEMA}）`;
 }

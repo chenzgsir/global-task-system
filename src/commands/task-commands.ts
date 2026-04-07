@@ -43,6 +43,14 @@ import { nowUtcIso } from "../utils/time.js";
 import { newTaskId } from "../utils/uuid.js";
 import { parseFlags, tokenizeCommandLine } from "./parse-args.js";
 import { resolveTaskId } from "./resolve-task-id.js";
+import { 
+  uploadTaskAttachment, 
+  listTaskAttachments, 
+  downloadTaskAttachment, 
+  deleteTaskAttachment 
+} from "../storage/task-attachment.js";
+import fs from "node:fs/promises";
+import path from "node:path";
 
 export type { TaskCommandResult } from "../host-actions.js";
 export type { AgentSendRouting } from "../openclaw-agent-send.js";
@@ -921,13 +929,112 @@ export async function executeTaskCommand(
     }
   }
 
+  if (sub === "attachment" || sub === "att") {
+    const action = positional[1]?.toLowerCase();
+    const id = positional[2]?.trim();
+    if (!action || !id) {
+      return ok(
+        "附件管理命令：\n" +
+        "/task attachment upload <任务ID|前缀> <本地文件路径> [--sender=上传者]\n" +
+        "/task attachment list <任务ID|前缀>\n" +
+        "/task attachment download <任务ID|前缀> <附件ID|文件名> [--output=保存路径]\n" +
+        "/task attachment delete <任务ID|前缀> <附件ID>\n" +
+        "简写：/task att 替代 /task attachment"
+      );
+    }
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const taskId = resolved.id;
+
+    if (action === "upload") {
+      const filePath = positional[3]?.trim();
+      if (!filePath) {
+        return ok("用法：/task attachment upload <任务ID> <本地文件路径> [--sender=上传者]");
+      }
+      try {
+        // 读取本地文件
+        const content = await fs.readFile(filePath);
+        const filename = path.basename(filePath);
+        const sender = typeof flags.sender === "string" ? flags.sender : ctx.creator ?? "user:unknown";
+        const result = await uploadTaskAttachment(taskId, filename, content, sender, root);
+        if (!result.ok) return ok(result.message);
+        const att = result.attachment!;
+        return ok(
+          `附件上传成功：\n` +
+          `- ID: ${att.attachment_id}\n` +
+          `- 文件名: ${att.filename}\n` +
+          `- 大小: ${att.size} 字节\n` +
+          `- 类型: ${att.content_type}\n` +
+          `- 上传者: ${att.uploaded_by}\n` +
+          `- 上传时间: ${att.uploaded_at}\n` +
+          `- 保存路径: ${result.saved_path}`
+        );
+      } catch (e) {
+        return ok(`上传失败：${(e as Error).message}`);
+      }
+    }
+
+    if (action === "list") {
+      const result = await listTaskAttachments(taskId, root);
+      if (!result.ok) return ok(result.message);
+      const attachments = result.attachments;
+      if (attachments.length === 0) {
+        return ok(`任务 ${taskId} 暂无附件`);
+      }
+      const rows = attachments.map(att => 
+        `${att.attachment_id} | ${att.filename} | ${formatFileSize(att.size)} | ${att.uploaded_by} | ${att.uploaded_at}`
+      );
+      return ok(
+        `【任务 ${taskId} 附件列表】共 ${attachments.length} 个\n` +
+        `ID | 文件名 | 大小 | 上传者 | 上传时间\n` +
+        rows.join("\n")
+      );
+    }
+
+    if (action === "download") {
+      const attIdOrName = positional[3]?.trim();
+      if (!attIdOrName) {
+        return ok("用法：/task attachment download <任务ID> <附件ID|文件名> [--output=保存路径]");
+      }
+      const result = await downloadTaskAttachment(taskId, attIdOrName, root);
+      if (!result.ok) return ok(result.message);
+      const att = result.attachment!;
+      const outputPath = typeof flags.output === "string" ? flags.output : att.filename;
+      try {
+        await fs.writeFile(outputPath, result.content!);
+        return ok(`附件已下载到：${outputPath}（大小：${formatFileSize(att.size)}）`);
+      } catch (e) {
+        return ok(`下载失败：${(e as Error).message}`);
+      }
+    }
+
+    if (action === "delete") {
+      const attId = positional[3]?.trim();
+      if (!attId) {
+        return ok("用法：/task attachment delete <任务ID> <附件ID>");
+      }
+      const result = await deleteTaskAttachment(taskId, attId, root);
+      return ok(result.message);
+    }
+
+    return ok(`未知附件操作：${action}，支持 upload/list/download/delete`);
+  }
+
   return ok(`未知子命令：${sub}\n${helpText()}`);
 }
 
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
 function helpText(): string {
-  return `全局任务系统 V0.2.1
+  return `全局任务系统 V0.3.0
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
 /task pause | resume | cancel | retry | archive | update | step | log | logs | alerts | next | export
+/task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）
 状态与索引：pause/resume/retry/cancel/archive；update 支持 --revision 乐观锁；step 更新 YAML 步骤；log 写入 task-logs/（不 bump revision）
 logs：只读 tail 日志 [--tail=] [--date=] [--sender=]；show 含步骤进度与负责人
 next：依赖阻塞 + 可调度步骤（互斥组、depends_on）；alerts：截止逾期与 failed 扫描

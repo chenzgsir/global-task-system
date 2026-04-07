@@ -1,7 +1,7 @@
 {
   "name": "@openclaw/global-task-system",
-  "version": "0.2.1",
-  "description": "OpenClaw 全局跨会话任务系统插件（V0.2）",
+  "version": "0.3.0",
+  "description": "OpenClaw 全局跨会话任务系统插件（V0.3）",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

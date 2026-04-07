@@ -108,3 +108,31 @@ export interface RunnableStepHint {
   mutex_group: string | null;
 }
 
+/** 任务附件元数据 */
+export interface TaskAttachment {
+  attachment_id: string;
+  task_id: string;
+  filename: string;
+  size: number;
+  content_type: string;
+  uploaded_by: string;
+  uploaded_at: string;
+  sha256_hash?: string;
+}
+
+/** 附件上传结果 */
+export interface AttachmentUploadResult {
+  ok: boolean;
+  attachment?: TaskAttachment;
+  message: string;
+  saved_path?: string;
+}
+
+/** 附件下载结果 */
+export interface AttachmentDownloadResult {
+  ok: boolean;
+  message: string;
+  content?: Buffer;
+  attachment?: TaskAttachment;
+}
+

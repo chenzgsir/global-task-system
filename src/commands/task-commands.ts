@@ -1105,7 +1105,7 @@ function formatFileSize(bytes: number): string {
 }
 
 function helpText(): string {
-  return `全局任务系统 V0.9.0
+  return `全局任务系统 V1.0.0
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
 /task pause | resume | cancel | retry | archive | update | step | log | logs | alerts | next | export
 /task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）

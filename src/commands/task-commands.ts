@@ -3,6 +3,7 @@ import type {
   TaskFrontMatter,
   TaskStatus,
   TaskStep,
+  OpenClawToolContext,
 } from "../types.js";
 import { collectIndexAlerts, formatAlertsMarkdown } from "../modules/alerts.js";
 import {
@@ -71,6 +72,8 @@ export interface CommandContext {
   autoAgentSend?: boolean;
   openclawBin?: string;
   agentTimeoutMs?: number;
+  /** OpenClaw 工具调用上下文 */
+  context?: OpenClawToolContext;
 }
 
 function ok(text: string, host_actions?: TaskHostAction[]): TaskCommandResult {
@@ -133,12 +136,23 @@ async function focusTaskAndRequestHostNewSession(
     return ok(fullText, [requestNewSessionAction(task, mode)]);
   }
 
+  if (!ctx.context) {
+    return ok(
+      fullText +
+        `
+
+自动 fork 未成功：缺少 OpenClaw 工具调用上下文，无法调用 sessions_send 工具。`,
+      [requestNewSessionAction(task, mode)]
+    );
+  }
+
   const fork = await forkTaskFocusViaOpenclawAgent({
     workspaceRoot: root,
     taskId: task.frontMatter.task_id,
     routing: ctx.agentSend!,
     bin: ctx.openclawBin,
     timeoutMs: ctx.agentTimeoutMs,
+    context: ctx.context,
   });
 
   if (fork.ok) {

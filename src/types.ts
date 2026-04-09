@@ -136,3 +136,8 @@ export interface AttachmentDownloadResult {
   attachment?: TaskAttachment;
 }
 
+/** OpenClaw 工具调用上下文 */
+export interface OpenClawToolContext {
+  callTool: (toolName: string, params: Record<string, any>) => Promise<any>;
+}
+

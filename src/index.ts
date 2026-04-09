@@ -7,7 +7,6 @@ export { GLOBAL_TASK_HOST_ACTION_SCHEMA } from "./host-actions.js";
 export {
   forkTaskFocusViaOpenclawAgent,
   hasAgentSendRouting,
-  routingArgsForOpenclawAgent,
 } from "./openclaw-agent-send.js";
 export type { AgentSendRouting } from "./openclaw-agent-send.js";
 export {

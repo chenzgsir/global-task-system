@@ -706,13 +706,9 @@ export async function executeTaskCommand(
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
     if (!task) return ok(`未找到任务：${resolved.id}`);
-    // 非completed/canceled状态的任务先自动取消再归档
+    // 仅completed/canceled状态的任务允许归档
     if (task.frontMatter.status !== "completed" && task.frontMatter.status !== "canceled") {
-      const transCancel = nextStatusForOp(task.frontMatter.status, "cancel");
-      if (transCancel.ok) {
-        const canceledTask = task.bumpRevision({ status: transCancel.next });
-        await im.saveTask(canceledTask);
-      }
+      return ok(`仅 completed 或 canceled 状态的任务可归档，当前状态为 ${task.frontMatter.status}`);
     }
     const r = await im.archiveTask(resolved.id);
     return ok(r.message);

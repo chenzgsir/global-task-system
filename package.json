@@ -32,6 +32,7 @@
   },
   "dependencies": {
     "execa": "^9.5.2",
+    "pinyin-pro": "^3.28.0",
     "proper-lockfile": "^4.0.0",
     "yaml": "^2.6.0"
   },
@@ -46,7 +47,9 @@
     "id": "global-task-system",
     "displayName": "Global Task System",
     "entry": "./dist/plugin.js",
-    "extensions": ["./dist/plugin.js"],
+    "extensions": [
+      "./dist/plugin.js"
+    ],
     "commands": [
       {
         "prefix": "/task",

@@ -262,8 +262,24 @@ function applyStepChange(
   }
 ): { task: Task } | { error: string } {
   const fm = task.frontMatter;
-  const idx = fm.steps.findIndex((s) => s.id === stepId);
-  if (idx < 0) return { error: `未找到步骤：${stepId}` };
+  let idx = fm.steps.findIndex((s) => s.id === stepId);
+  // 步骤不存在时自动创建新步骤
+  if (idx < 0) {
+    const newStep: TaskStep = {
+      id: stepId,
+      title: stepId,
+      status: patch.status || "pending",
+      depends_on: [],
+      mutex_group: null,
+      assignee: patch.assignee || null,
+      completed_at: null,
+      error_at: null,
+      error_code: null,
+      error_message: null,
+    };
+    fm.steps.push(newStep);
+    idx = fm.steps.length - 1;
+  }
 
   const cur = fm.steps[idx]!;
   const nextStep: TaskStep = { ...cur };
@@ -588,11 +604,17 @@ export async function executeTaskCommand(
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
     if (!task) return ok(`未找到任务：${resolved.id}`);
-    const trans = nextStatusForOp(task.frontMatter.status, "pause");
-    if (!trans.ok) return ok(trans.message);
-    const next = task.bumpRevision({ status: trans.next });
-    await im.saveTask(next);
-    return ok(`已暂停任务 ${resolved.id}（${trans.next}）`);
+    let nextTask = task;
+    // pending状态的任务直接转为paused
+    if (task.frontMatter.status === "pending") {
+      nextTask = task.bumpRevision({ status: "paused" });
+    } else {
+      const trans = nextStatusForOp(task.frontMatter.status, "pause");
+      if (!trans.ok) return ok(trans.message);
+      nextTask = task.bumpRevision({ status: trans.next });
+    }
+    await im.saveTask(nextTask);
+    return ok(`已暂停任务 ${resolved.id}（${nextTask.frontMatter.status}）`);
   }
 
   if (sub === "resume") {
@@ -682,6 +704,16 @@ export async function executeTaskCommand(
     if (!id) return ok("用法：/task archive <任务ID|前缀>");
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务：${resolved.id}`);
+    // 非completed/canceled状态的任务先自动取消再归档
+    if (task.frontMatter.status !== "completed" && task.frontMatter.status !== "canceled") {
+      const transCancel = nextStatusForOp(task.frontMatter.status, "cancel");
+      if (transCancel.ok) {
+        const canceledTask = task.bumpRevision({ status: transCancel.next });
+        await im.saveTask(canceledTask);
+      }
+    }
     const r = await im.archiveTask(resolved.id);
     return ok(r.message);
   }

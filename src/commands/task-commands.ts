@@ -453,6 +453,11 @@ export async function executeTaskCommand(
       const a = flags.assignee;
       rows = rows.filter((t) => t.assignees.some((x) => x.includes(a)));
     }
+    // 权限过滤：仅展示用户有权限查看的任务
+    rows = rows.filter(t => {
+      const perm = checkTaskPermission(t, ctx.creator, "view");
+      return perm.allowed;
+    });
     if (rows.length === 0) {
       return ok(useArchive ? "（归档索引中无匹配任务）" : "（无匹配任务）");
     }

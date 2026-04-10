@@ -278,6 +278,8 @@ export class IndexManager {
         deadline: fm.deadline,
         updated_at: fm.updated_at,
         assignees: [...fm.assignees],
+        visibility: fm.visibility,
+        creator: fm.creator,
         blocked,
         block_reason,
       });

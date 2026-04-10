@@ -21,7 +21,7 @@ export interface PermissionCheckResult {
  * @param action 要执行的操作
  */
 export function checkTaskPermission(
-  task: TaskFrontMatter,
+  task: Pick<TaskFrontMatter, "visibility" | "creator" | "assignees">,
   userId: string | undefined,
   action: PermissionAction
 ): PermissionCheckResult {

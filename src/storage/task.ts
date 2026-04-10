@@ -150,6 +150,8 @@ export class Task {
       path: this.toIndexPath(kind),
       blocked: false,
       block_reason: null,
+      visibility: fm.visibility,
+      creator: fm.creator,
     };
   }
 }

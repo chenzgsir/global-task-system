@@ -59,6 +59,8 @@ export interface ActiveIndexEntry {
   path: string;
   blocked: boolean;
   block_reason: string | null;
+  visibility: "private" | "public";
+  creator: string;
 }
 
 export interface ActiveIndex {

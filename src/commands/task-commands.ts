@@ -44,12 +44,14 @@ import { nowUtcIso } from "../utils/time.js";
 import { newTaskId } from "../utils/uuid.js";
 import { parseFlags, tokenizeCommandLine } from "./parse-args.js";
 import { resolveTaskId } from "./resolve-task-id.js";
-import { 
-  uploadTaskAttachment, 
-  listTaskAttachments, 
-  downloadTaskAttachment, 
-  deleteTaskAttachment 
-} from "../storage/task-attachment.js";
+import {
+  uploadTaskAttachment,
+  listTaskAttachments,
+  downloadTaskAttachment,
+  deleteTaskAttachment,
+} from '../storage/task-attachment.js';
+import { ReadmeSync } from '../modules/readme-sync.js';
+import { TodoSync } from '../modules/todo-sync.js';
 import { scanAbnormalTasks, autoRecoverTask } from "../modules/recovery.js";
 import { createFullBackup, restoreFromBackup } from "../modules/backup.js";
 import { checkTaskPermission, type PermissionAction } from "../modules/permissions.js";
@@ -64,11 +66,11 @@ export interface CommandContext {
   /** 创建任务时的 creator 标识 */
   creator?: string;
   /**
-   * 供 `openclaw agent` 路由（--session-id | --to | --agent 三选一）。
-   * 通常由宿主注入，或由插件配置默认项。
+   * 供 `openclaw agent` 路由(--session-id | --to | --agent 三选一)。
+   * 通常由宿主注入,或由插件配置默认项。
    */
   agentSend?: AgentSendRouting;
-  /** 为 false 时不调用 openclaw agent（仍写盘并返回 host_actions） */
+  /** 为 false 时不调用 openclaw agent(仍写盘并返回 host_actions) */
   autoAgentSend?: boolean;
   openclawBin?: string;
   agentTimeoutMs?: number;
@@ -94,7 +96,7 @@ function requestNewSessionAction(task: Task, mode: "view" | "edit"): TaskHostAct
       "AGENTS.md",
       "ROUTER.md",
     ],
-    summary: `${mode} 聚焦: ${tid} — ${task.frontMatter.title}`,
+    summary: `${mode} 聚焦: ${tid} - ${task.frontMatter.title}`,
   };
 }
 
@@ -112,7 +114,7 @@ async function focusTaskAndRequestHostNewSession(
   if (loc === "archived") {
     return ok(
       text +
-        "\n\n（任务已归档，context_files 仍指向 active 路径时请手动打开 archived 文件。）"
+        "\n\n(任务已归档,context_files 仍指向 active 路径时请手动打开 archived 文件。)"
     );
   }
 
@@ -141,7 +143,7 @@ async function focusTaskAndRequestHostNewSession(
       fullText +
         `
 
-自动 fork 未成功：缺少 OpenClaw 工具调用上下文，无法调用 sessions_send 工具。`,
+自动 fork 未成功:缺少 OpenClaw 工具调用上下文,无法调用 sessions_send 工具。`,
       [requestNewSessionAction(task, mode)]
     );
   }
@@ -158,14 +160,14 @@ async function focusTaskAndRequestHostNewSession(
   if (fork.ok) {
     return ok(
       fullText +
-        "\n\n已调用 `openclaw agent`：已发送独立消息 `/new`，并已发送第二条消息以加载任务上下文（参见 https://docs.openclaw.ai/tools/agent-send ）。",
+        "\n\n已调用 `openclaw agent`:已发送独立消息 `/new`,并已发送第二条消息以加载任务上下文(参见 https://docs.openclaw.ai/tools/agent-send )。",
       undefined
     );
   }
 
   return ok(
     fullText +
-      `\n\n自动 fork 未成功：${fork.message}\n可手动执行 openclaw agent，或依赖下方 host_actions。`,
+      `\n\n自动 fork 未成功:${fork.message}\n可手动执行 openclaw agent,或依赖下方 host_actions。`,
     [requestNewSessionAction(task, mode)]
   );
 }
@@ -202,11 +204,11 @@ function formatStepsProgressMarkdown(steps: TaskStep[]): string {
   if (steps.length === 0) {
     return (
       "## 步骤进度\n" +
-      "（暂无步骤；可在任务 YAML `steps` 中维护，或由编排流程写入。）\n"
+      "(暂无步骤;可在任务 YAML `steps` 中维护,或由编排流程写入。)\n"
     );
   }
   const rows = steps.map((s) => {
-    const who = s.assignee ?? "—";
+    const who = s.assignee ?? "-";
     const when =
       s.status === "done" && s.completed_at
         ? ` 完成于 ${s.completed_at}`
@@ -217,7 +219,7 @@ function formatStepsProgressMarkdown(steps: TaskStep[]): string {
       s.status === "failed" && s.error_message
         ? ` \`${s.error_message.replace(/`/g, "'")}\``
         : "";
-    return `- \`${s.id}\` **${s.title}** — \`${s.status}\` — 负责人:${who}${when}${err}`;
+    return `- \`${s.id}\` **${s.title}** - \`${s.status}\` - 负责人:${who}${when}${err}`;
   });
   return "## 步骤进度\n\n" + rows.join("\n") + "\n";
 }
@@ -291,7 +293,7 @@ function applyStepChange(
         const dep = stepById.get(depId);
         if (!dep || dep.status !== "done") {
           return {
-            error: `步骤 ${stepId} 的依赖「${depId}」未完成，不能置为 doing`,
+            error: `步骤 ${stepId} 的依赖「${depId}」未完成,不能置为 doing`,
           };
         }
       }
@@ -303,7 +305,7 @@ function applyStepChange(
         );
         if (conflict) {
           return {
-            error: `互斥组「${g}」内已有步骤为 doing，无法并行开始本步骤`,
+            error: `互斥组「${g}」内已有步骤为 doing,无法并行开始本步骤`,
           };
         }
       }
@@ -386,7 +388,7 @@ export async function executeTaskCommand(
     const title = positional.slice(1).join(" ").trim();
     if (!title) {
       return ok(
-        "用法：/task new <标题> [--desc=...] [--deadline=ISO或自然日期] [--priority=low|medium|high|urgent] [--assign=agent:a,user:b 多个用逗号] [--visibility=private|public]"
+        "用法:/task new <标题> [--desc=...] [--deadline=ISO或自然日期] [--priority=low|medium|high|urgent] [--assign=agent:a,user:b 多个用逗号] [--visibility=private|public]"
       );
     }
     const desc = typeof flags.desc === "string" ? flags.desc : "";
@@ -430,9 +432,9 @@ export async function executeTaskCommand(
         `- 状态: pending`,
         `- 文件: tasks/active/${taskId}.md`,
         "",
-        "已写入 tasks/.task-session.json（edit）与 tasks/.openclaw-task-bootstrap.md。",
-        "若已配置 agent 路由，将尝试自动执行 openclaw agent（/new + 上下文）；否则返回 host_actions 供宿主处理。",
-        "结束任务语境：/task quit",
+        "已写入 tasks/.task-session.json(edit)与 tasks/.openclaw-task-bootstrap.md。",
+        "若已配置 agent 路由,将尝试自动执行 openclaw agent(/new + 上下文);否则返回 host_actions 供宿主处理。",
+        "结束任务语境:/task quit",
       ].join("\n")
     );
   }
@@ -453,7 +455,7 @@ export async function executeTaskCommand(
       const a = flags.assignee;
       rows = rows.filter((t) => t.assignees.some((x) => x.includes(a)));
     }
-    // 权限过滤：仅展示用户有权限查看的任务
+    // 权限过滤:仅展示用户有权限查看的任务
     rows = rows.filter(t => {
       const perm = checkTaskPermission(t, ctx.creator, "view");
       return perm.allowed;
@@ -462,7 +464,7 @@ export async function executeTaskCommand(
       return ok(useArchive ? "（归档索引中无匹配任务）" : "（无匹配任务）");
     }
     const label = useArchive ? "归档" : "活跃";
-    const header = `【${label}】共 ${rows.length} 条（task_count=${index.task_count}）\n`;
+    const header = `【${label}】共 ${rows.length} 条(task_count=${index.task_count})\n`;
     return ok(header + rows.map((e) => formatListRow(e)).join("\n"));
   }
 
@@ -472,7 +474,7 @@ export async function executeTaskCommand(
       const sess = await readTaskSession(root);
       if (!sess) {
         return ok(
-          "用法：/task show <任务ID|前缀>，或在任务会话内省略 ID 查看当前任务"
+          "用法:/task show <任务ID|前缀>,或在任务会话内省略 ID 查看当前任务"
         );
       }
       id = sess.task_id;
@@ -481,11 +483,11 @@ export async function executeTaskCommand(
     if ("error" in resolved) return ok(resolved.error);
     const fullId = resolved.id;
     const task = await im.readTask(fullId);
-    if (!task) return ok(`未找到任务文件：${fullId}`);
+    if (!task) return ok(`未找到任务文件:${fullId}`);
     // 权限检查
     const perm = checkTaskPermission(task.frontMatter, ctx.creator, "view");
     if (!perm.allowed) {
-      return ok(`权限不足：${perm.reason}`);
+      return ok(`权限不足:${perm.reason}`);
     }
     const fm = task.frontMatter;
     const yamlPreview = [
@@ -503,18 +505,18 @@ export async function executeTaskCommand(
     const body = full ? task.body.trim() : task.body.trim().slice(0, 800);
     const more =
       !full && task.body.length > 800
-        ? "\n\n…（省略正文，使用 --full 查看全部）"
+        ? "\n\n...(省略正文,使用 --full 查看全部)"
         : "";
     const stepsMd = formatStepsProgressMarkdown(fm.steps);
     const detail =
       `## 任务详情\n\`\`\`yaml\n${yamlPreview}\n\`\`\`\n\n${stepsMd}\n## 正文\n${body}${more}\n\n` +
       "---\n" +
-      "已更新焦点（view）；将尝试 openclaw agent 新建会话并加载上下文，或返回 host_actions。\n" +
-      "执行日志（按 Agent）：`/task logs <任务ID> [--sender=agent:x]`。\n" +
-      "结束：/task quit";
+      "已更新焦点(view);将尝试 openclaw agent 新建会话并加载上下文,或返回 host_actions。\n" +
+      "执行日志(按 Agent):`/task logs <任务ID> [--sender=agent:x]`。\n" +
+      "结束:/task quit";
     const loc = await im.locateTaskFile(fullId);
     if (loc === "archived") {
-      return ok(detail + "\n\n（已归档：tasks/archived/" + fullId + ".md）");
+      return ok(detail + "\n\n(已归档:tasks/archived/" + fullId + ".md)");
     }
     return focusTaskAndRequestHostNewSession(ctx, root, task, "view", detail);
   }
@@ -525,7 +527,7 @@ export async function executeTaskCommand(
       const sess = await readTaskSession(root);
       if (!sess) {
         return ok(
-          "用法：/task edit <任务ID|前缀>，或在任务会话内使用 /task edit 进入可写语境"
+          "用法:/task edit <任务ID|前缀>,或在任务会话内使用 /task edit 进入可写语境"
         );
       }
       id = sess.task_id;
@@ -534,17 +536,17 @@ export async function executeTaskCommand(
     if ("error" in resolved) return ok(resolved.error);
     const fullId = resolved.id;
     const task = await im.readTask(fullId);
-    if (!task) return ok(`未找到任务文件：${fullId}`);
+    if (!task) return ok(`未找到任务文件:${fullId}`);
     // 权限检查
     const perm = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
     if (!perm.allowed) {
-      return ok(`权限不足：${perm.reason}`);
+      return ok(`权限不足:${perm.reason}`);
     }
     const loc = await im.locateTaskFile(fullId);
     if (loc === "archived") {
       return ok(
         [
-          `任务已归档，建议仅查看：tasks/archived/${fullId}.md`,
+          `任务已归档,建议仅查看:tasks/archived/${fullId}.md`,
           `task_id: ${fullId}`,
           `title: ${task.frontMatter.title}`,
         ].join("\n")
@@ -560,8 +562,8 @@ export async function executeTaskCommand(
         `- task_id: ${fullId}`,
         `- title: ${task.frontMatter.title}`,
         "",
-        "已写入 tasks/.openclaw-task-bootstrap.md；将尝试 openclaw agent 或返回 host_actions。",
-        "变更直接写入 tasks/active/" + fullId + ".md；结束：/task quit",
+        "已写入 tasks/.openclaw-task-bootstrap.md;将尝试 openclaw agent 或返回 host_actions。",
+        "变更直接写入 tasks/active/" + fullId + ".md;结束:/task quit",
       ].join("\n"),
       { appendFocusedAtLine: true }
     );
@@ -569,14 +571,14 @@ export async function executeTaskCommand(
 
   if (sub === "quit") {
     const sess = await readTaskSession(root);
-    if (!sess) return ok("当前无活动任务会话（无需 quit）");
+    if (!sess) return ok("当前无活动任务会话(无需 quit)");
     await clearTaskSession(root);
-    return ok(`已结束任务会话（曾聚焦 ${sess.task_id}，模式 ${sess.mode}）`);
+    return ok(`已结束任务会话(曾聚焦 ${sess.task_id},模式 ${sess.mode})`);
   }
 
   if (sub === "delete") {
     const id = positional[1]?.trim();
-    if (!id) return ok("用法：/task delete <任务ID> [--force]");
+    if (!id) return ok("用法:/task delete <任务ID> [--force]");
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const fullId = resolved.id;
@@ -604,11 +606,11 @@ export async function executeTaskCommand(
 
   if (sub === "pause") {
     const id = positional[1]?.trim();
-    if (!id) return ok("用法：/task pause <任务ID|前缀>");
+    if (!id) return ok("用法:/task pause <任务ID|前缀>");
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     let nextTask = task;
     // pending状态的任务直接转为paused
     if (task.frontMatter.status === "pending") {
@@ -619,30 +621,30 @@ export async function executeTaskCommand(
       nextTask = task.bumpRevision({ status: trans.next });
     }
     await im.saveTask(nextTask);
-    return ok(`已暂停任务 ${resolved.id}（${nextTask.frontMatter.status}）`);
+    return ok(`已暂停任务 ${resolved.id}(${nextTask.frontMatter.status})`);
   }
 
   if (sub === "resume") {
     const id = positional[1]?.trim();
-    if (!id) return ok("用法：/task resume <任务ID|前缀>");
+    if (!id) return ok("用法:/task resume <任务ID|前缀>");
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     const trans = nextStatusForOp(task.frontMatter.status, "resume");
     if (!trans.ok) return ok(trans.message);
     const next = task.bumpRevision({ status: trans.next });
     await im.saveTask(next);
-    return ok(`已恢复任务 ${resolved.id}（${trans.next}）`);
+    return ok(`已恢复任务 ${resolved.id}(${trans.next})`);
   }
 
   if (sub === "cancel") {
     const id = positional[1]?.trim();
-    if (!id) return ok("用法：/task cancel <任务ID|前缀> [--reason=]");
+    if (!id) return ok("用法:/task cancel <任务ID|前缀> [--reason=]");
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     const trans = nextStatusForOp(task.frontMatter.status, "cancel");
     if (!trans.ok) return ok(trans.message);
     const reason =
@@ -652,23 +654,23 @@ export async function executeTaskCommand(
       last_error: reason ? `canceled: ${reason}` : task.frontMatter.last_error,
     });
     await im.saveTask(next);
-    return ok(`已取消任务 ${resolved.id}` + (reason ? `（原因：${reason}）` : ""));
+    return ok(`已取消任务 ${resolved.id}` + (reason ? `(原因:${reason})` : ""));
   }
 
   if (sub === "retry") {
     const id = positional[1]?.trim();
-    if (!id) return ok("用法：/task retry <任务ID|前缀> [stepId]");
+    if (!id) return ok("用法:/task retry <任务ID|前缀> [stepId]");
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     const trans = nextStatusForOp(task.frontMatter.status, "retry");
     if (!trans.ok) return ok(trans.message);
     const stepId = positional[2]?.trim();
     let steps = task.frontMatter.steps;
     if (stepId) {
       const has = steps.some((s) => s.id === stepId);
-      if (!has) return ok(`未找到步骤：${stepId}`);
+      if (!has) return ok(`未找到步骤:${stepId}`);
       steps = steps.map((s) =>
         s.id === stepId && s.status === "failed"
           ? {
@@ -701,19 +703,19 @@ export async function executeTaskCommand(
       last_error: null,
     });
     await im.saveTask(next);
-    return ok(`已重试：任务 ${resolved.id} → in_progress`);
+    return ok(`已重试:任务 ${resolved.id} → in_progress`);
   }
 
   if (sub === "archive") {
     const id = positional[1]?.trim();
-    if (!id) return ok("用法：/task archive <任务ID|前缀>");
+    if (!id) return ok("用法:/task archive <任务ID|前缀>");
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     // 仅completed/canceled状态的任务允许归档
     if (task.frontMatter.status !== "completed" && task.frontMatter.status !== "canceled") {
-      return ok(`仅 completed 或 canceled 状态的任务可归档，当前状态为 ${task.frontMatter.status}`);
+      return ok(`仅 completed 或 canceled 状态的任务可归档,当前状态为 ${task.frontMatter.status}`);
     }
     const r = await im.archiveTask(resolved.id);
     return ok(r.message);
@@ -723,16 +725,16 @@ export async function executeTaskCommand(
     const id = positional[1]?.trim();
     if (!id) {
       return ok(
-        "用法：/task update <任务ID|前缀> [--title=] [--desc=] [--priority=] [--deadline=] [--tags=a,b] [--assign=] [--depends=id1,id2] [--visibility=] [--revision=N]"
+        "用法:/task update <任务ID|前缀> [--title=] [--desc=] [--priority=] [--deadline=] [--tags=a,b] [--assign=] [--depends=id1,id2] [--visibility=] [--revision=N]"
       );
     }
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     const loc = await im.locateTaskFile(resolved.id);
     if (loc === "archived") {
-      return ok("已归档任务请使用专用流程恢复后再改（当前未实现 unarchive）");
+      return ok("已归档任务请使用专用流程恢复后再改(当前未实现 unarchive)");
     }
     if (typeof flags.revision === "string" && flags.revision.length > 0) {
       const exp = Number(flags.revision);
@@ -741,7 +743,7 @@ export async function executeTaskCommand(
       }
       if (task.frontMatter.revision !== exp) {
         return ok(
-          `revision 冲突：期望 ${exp}，磁盘为 ${task.frontMatter.revision}，请重新读取后再改`
+          `revision 冲突:期望 ${exp},磁盘为 ${task.frontMatter.revision},请重新读取后再改`
         );
       }
     }
@@ -771,12 +773,12 @@ export async function executeTaskCommand(
       patch.visibility = flags.visibility;
     }
     if (Object.keys(patch).length === 0) {
-      return ok("未提供任何可更新字段（如 --title=）");
+      return ok("未提供任何可更新字段(如 --title=)");
     }
     const next = applyTaskMetadataPatch(task, patch);
     await im.saveTask(next);
     return ok(
-      `已更新任务 ${resolved.id}，revision=${next.frontMatter.revision}`
+      `已更新任务 ${resolved.id},revision=${next.frontMatter.revision}`
     );
   }
 
@@ -785,13 +787,13 @@ export async function executeTaskCommand(
     const stepId = positional[2]?.trim();
     if (!id || !stepId) {
       return ok(
-        "用法：/task step <任务ID|前缀> <stepId> [--status=pending|doing|done|failed] [--assignee=] [--error_message=] [--error_code=]"
+        "用法:/task step <任务ID|前缀> <stepId> [--status=pending|doing|done|failed] [--assignee=] [--error_message=] [--error_code=]"
       );
     }
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     const loc = await im.locateTaskFile(resolved.id);
     if (loc === "archived") return ok("已归档任务不可改步骤");
     const st = parseStepStatus(
@@ -817,7 +819,7 @@ export async function executeTaskCommand(
     if ("error" in r) return ok(r.error);
     await im.saveTask(r.task);
     return ok(
-      `已更新步骤 ${stepId}，任务状态=${r.task.frontMatter.status}，revision=${r.task.frontMatter.revision}`
+      `已更新步骤 ${stepId},任务状态=${r.task.frontMatter.status},revision=${r.task.frontMatter.revision}`
     );
   }
 
@@ -826,13 +828,13 @@ export async function executeTaskCommand(
     const message = positional.slice(2).join(" ").trim();
     if (!id || !message) {
       return ok(
-        "用法：/task log <任务ID|前缀> <一行日志内容> [--sender=agent:x]"
+        "用法:/task log <任务ID|前缀> <一行日志内容> [--sender=agent:x]"
       );
     }
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     const sender =
       typeof flags.sender === "string" ? flags.sender : ctx.creator;
     const { logPath } = await appendTaskLogLine({
@@ -842,14 +844,14 @@ export async function executeTaskCommand(
       sender,
     });
     const rel = logPath.startsWith(root) ? logPath.slice(root.length + 1) : logPath;
-    return ok(`已追加日志：${rel}（未 bump revision）`);
+    return ok(`已追加日志:${rel}(未 bump revision)`);
   }
 
   if (sub === "logs") {
     const id = positional[1]?.trim();
     if (!id) {
       return ok(
-        "用法：/task logs <任务ID|前缀> [--tail=40] [--date=YYYY-MM-DD] [--sender=agent:x]"
+        "用法:/task logs <任务ID|前缀> [--tail=40] [--date=YYYY-MM-DD] [--sender=agent:x]"
       );
     }
     const resolved = await resolveTaskId(im, id);
@@ -882,7 +884,7 @@ export async function executeTaskCommand(
       return ok(head + r.emptyReason);
     }
     if (r.entries.length === 0) {
-      return ok(head + "（暂无匹配日志条目）");
+      return ok(head + "(暂无匹配日志条目)");
     }
     return ok(head + "```text\n" + r.text + "\n```");
   }
@@ -898,21 +900,21 @@ export async function executeTaskCommand(
     if (!id) {
       const sess = await readTaskSession(root);
       if (!sess) {
-        return ok("用法：/task next <任务ID|前缀>，或在会话内省略 ID");
+        return ok("用法:/task next <任务ID|前缀>,或在会话内省略 ID");
       }
       id = sess.task_id;
     }
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     const sm = await buildStatusMap(im);
     const { blocked, block_reason } = computeDependencyBlock(
       task.frontMatter.dependencies,
       sm
     );
     const lines: string[] = [
-      `## 路由建议：${resolved.id}`,
+      `## 路由建议:${resolved.id}`,
       `- 任务状态: ${task.frontMatter.status}`,
       `- 依赖阻塞: ${blocked ? block_reason : "无"}`,
     ];
@@ -921,9 +923,9 @@ export async function executeTaskCommand(
     }
     const runnable = listRunnableSteps(task.frontMatter);
     if (runnable.length === 0) {
-      lines.push("- 无可调度 pending 步骤（或互斥/依赖未满足）");
+      lines.push("- 无可调度 pending 步骤(或互斥/依赖未满足)");
     } else {
-      lines.push("- 下一步可执行步骤：");
+      lines.push("- 下一步可执行步骤:");
       for (const h of runnable) {
         lines.push(
           `  - \`${h.step_id}\` ${h.title} assignee=${h.assignee ?? "-"} mutex=${h.mutex_group ?? "-"}`
@@ -937,17 +939,17 @@ export async function executeTaskCommand(
     const id = positional[1]?.trim();
     const format = (positional[2] ?? "markdown").toLowerCase() as "markdown" | "json" | "csv";
     if (!id) {
-      return ok("用法：/task export <任务ID|前缀> [markdown|json|csv] [--output=路径]\n默认输出 markdown 格式到当前会话");
+      return ok("用法:/task export <任务ID|前缀> [markdown|json|csv] [--output=路径]\n默认输出 markdown 格式到当前会话");
     }
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     const fm = task.frontMatter;
-    
+
     if (format === "json") {
       const json = JSON.stringify(fm, null, 2);
-      return ok(`## 导出结果（JSON）\n\`\`\`json\n${json}\n\`\`\`\n正文长度：${task.body.length} 字符`);
+      return ok(`## 导出结果(JSON)\n\`\`\`json\n${json}\n\`\`\`\n正文长度:${task.body.length} 字符`);
     } else if (format === "csv") {
       const rows = [
         ["字段", "值"],
@@ -963,7 +965,7 @@ export async function executeTaskCommand(
         ["revision", String(fm.revision)],
       ];
       const csv = rows.map(row => row.map(cell => `"${cell.replace(/"/g, '""')}"`).join(",")).join("\n");
-      return ok(`## 导出结果（CSV）\n\`\`\`csv\n${csv}\n\`\`\``);
+      return ok(`## 导出结果(CSV)\n\`\`\`csv\n${csv}\n\`\`\``);
     } else {
       // Markdown格式
       const stepsMd = formatStepsProgressMarkdown(fm.steps);
@@ -985,7 +987,7 @@ export async function executeTaskCommand(
         `## 详情`,
         task.body,
       ].join("\n");
-      return ok(`## 导出结果（Markdown）\n\n${md}`);
+      return ok(`## 导出结果(Markdown)\n\n${md}`);
     }
   }
 
@@ -994,31 +996,31 @@ export async function executeTaskCommand(
     const id = positional[2]?.trim();
     if (!action || !id) {
       return ok(
-        "附件管理命令：\n" +
+        "附件管理命令:\n" +
         "/task attachment upload <任务ID|前缀> <本地文件路径> [--sender=上传者]\n" +
         "/task attachment list <任务ID|前缀>\n" +
         "/task attachment download <任务ID|前缀> <附件ID|文件名> [--output=保存路径]\n" +
         "/task attachment delete <任务ID|前缀> <附件ID>\n" +
-        "简写：/task att 替代 /task attachment"
+        "简写:/task att 替代 /task attachment"
       );
     }
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const taskId = resolved.id;
     const task = await im.readTask(taskId);
-    if (!task) return ok(`未找到任务：${taskId}`);
+    if (!task) return ok(`未找到任务:${taskId}`);
 
     // 权限检查
     const permAction: PermissionAction = action === "upload" ? "add_attachment" : "view";
     const perm = checkTaskPermission(task.frontMatter, ctx.creator, permAction);
     if (!perm.allowed) {
-      return ok(`权限不足：${perm.reason}`);
+      return ok(`权限不足:${perm.reason}`);
     }
 
     if (action === "upload") {
       const filePath = positional[3]?.trim();
       if (!filePath) {
-        return ok("用法：/task attachment upload <任务ID> <本地文件路径> [--sender=上传者]");
+        return ok("用法:/task attachment upload <任务ID> <本地文件路径> [--sender=上传者]");
       }
       try {
         // 读取本地文件
@@ -1029,7 +1031,7 @@ export async function executeTaskCommand(
         if (!result.ok) return ok(result.message);
         const att = result.attachment!;
         return ok(
-          `附件上传成功：\n` +
+          `附件上传成功:\n` +
           `- ID: ${att.attachment_id}\n` +
           `- 文件名: ${att.filename}\n` +
           `- 大小: ${att.size} 字节\n` +
@@ -1039,7 +1041,7 @@ export async function executeTaskCommand(
           `- 保存路径: ${result.saved_path}`
         );
       } catch (e) {
-        return ok(`上传失败：${(e as Error).message}`);
+        return ok(`上传失败:${(e as Error).message}`);
       }
     }
 
@@ -1050,7 +1052,7 @@ export async function executeTaskCommand(
       if (attachments.length === 0) {
         return ok(`任务 ${taskId} 暂无附件`);
       }
-      const rows = attachments.map(att => 
+      const rows = attachments.map(att =>
         `${att.attachment_id} | ${att.filename} | ${formatFileSize(att.size)} | ${att.uploaded_by} | ${att.uploaded_at}`
       );
       return ok(
@@ -1063,7 +1065,7 @@ export async function executeTaskCommand(
     if (action === "download") {
       const attIdOrName = positional[3]?.trim();
       if (!attIdOrName) {
-        return ok("用法：/task attachment download <任务ID> <附件ID|文件名> [--output=保存路径]");
+        return ok("用法:/task attachment download <任务ID> <附件ID|文件名> [--output=保存路径]");
       }
       const result = await downloadTaskAttachment(taskId, attIdOrName, root);
       if (!result.ok) return ok(result.message);
@@ -1071,9 +1073,9 @@ export async function executeTaskCommand(
       const outputPath = typeof flags.output === "string" ? flags.output : att.filename;
       try {
         await fs.writeFile(outputPath, result.content!);
-        return ok(`附件已下载到：${outputPath}（大小：${formatFileSize(att.size)}）`);
+        return ok(`附件已下载到:${outputPath}(大小:${formatFileSize(att.size)})`);
       } catch (e) {
-        return ok(`下载失败：${(e as Error).message}`);
+        return ok(`下载失败:${(e as Error).message}`);
       }
     }
 
@@ -1081,30 +1083,30 @@ export async function executeTaskCommand(
       // 删除附件需要编辑权限
       const permDelete = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
       if (!permDelete.allowed) {
-        return ok(`权限不足：${permDelete.reason}`);
+        return ok(`权限不足:${permDelete.reason}`);
       }
       const attId = positional[3]?.trim();
       if (!attId) {
-        return ok("用法：/task attachment delete <任务ID> <附件ID>");
+        return ok("用法:/task attachment delete <任务ID> <附件ID>");
       }
       const result = await deleteTaskAttachment(taskId, attId, root);
       return ok(result.message);
     }
 
-    return ok(`未知附件操作：${action}，支持 upload/list/download/delete`);
+    return ok(`未知附件操作:${action},支持 upload/list/download/delete`);
   }
 
   if (sub === "health") {
-    // 系统健康检查：扫描异常任务
+    // 系统健康检查:扫描异常任务
     const abnormal = await scanAbnormalTasks(im);
     if (abnormal.length === 0) {
-      return ok("✅ 系统健康检查通过，无异常任务");
+      return ok("✅ 系统健康检查通过,无异常任务");
     }
-    const rows = abnormal.map(t => 
+    const rows = abnormal.map(t =>
       `- ${t.task_id} | ${t.title} | ${t.abnormal_reason} | ${t.suggestion}`
     );
     return ok(
-      `⚠️  发现 ${abnormal.length} 个异常任务：\n` +
+      `⚠️  发现 ${abnormal.length} 个异常任务:\n` +
       rows.join("\n") +
       "\n\n可使用 /task recover <任务ID> 自动恢复异常任务"
     );
@@ -1112,14 +1114,14 @@ export async function executeTaskCommand(
 
   if (sub === "recover") {
     const id = positional[1]?.trim();
-    if (!id) return ok("用法：/task recover <任务ID|前缀>");
+    if (!id) return ok("用法:/task recover <任务ID|前缀>");
     const resolved = await resolveTaskId(im, id);
     if ("error" in resolved) return ok(resolved.error);
     const task = await im.readTask(resolved.id);
-    if (!task) return ok(`未找到任务：${resolved.id}`);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
     // 恢复任务需要编辑权限
     const perm = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
-    if (!perm.allowed) return ok(`权限不足：${perm.reason}`);
+    if (!perm.allowed) return ok(`权限不足:${perm.reason}`);
     const r = await autoRecoverTask(im, resolved.id);
     return ok(r.message);
   }
@@ -1133,15 +1135,73 @@ export async function executeTaskCommand(
     }
     if (action === "restore") {
       const backupPath = positional[2]?.trim();
-      if (!backupPath) return ok("用法：/task backup restore <备份文件路径> [--overwrite]");
+      if (!backupPath) return ok("用法:/task backup restore <备份文件路径> [--overwrite]");
       const overwrite = flags.overwrite === true;
       const r = await restoreFromBackup(backupPath, root, overwrite);
       return ok(r.message);
     }
-    return ok("备份命令：\n/task backup create [--keep=7] 创建全量备份\n/task backup restore <备份路径> [--overwrite] 从备份恢复");
+    return ok("备份命令:\n/task backup create [--keep=7] 创建全量备份\n/task backup restore <备份路径> [--overwrite] 从备份恢复");
   }
 
-  return ok(`未知子命令：${sub}\n${helpText()}`);
+  if (sub === "readme") {
+    const action = positional[1]?.toLowerCase();
+    if (action === "sync") {
+      const idOrAll = positional[2]?.trim();
+      if (idOrAll === "all" || !idOrAll) {
+        const dryRun = flags.dryRun === true;
+        if (dryRun) {
+          return ok("⚠️  dry-run 模式,不会实际写入文件");
+        }
+        const { total, updated } = await ReadmeSync.syncAllTasksReadme();
+        return ok(`✅ 已同步 ${updated}/${total} 个任务的 README,已更新全局任务总览 tasks/README.md`);
+      }
+      // 同步单个任务
+      const resolved = await resolveTaskId(im, idOrAll);
+      if ("error" in resolved) return ok(resolved.error);
+      const task = await im.readTask(resolved.id);
+      if (!task) return ok(`未找到任务:${resolved.id}`);
+      // 需要编辑权限
+      const perm = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
+      if (!perm.allowed) return ok(`权限不足:${perm.reason}`);
+      const readmePath = await ReadmeSync.syncTaskReadme(task);
+      return ok(`✅ 已同步任务 ${resolved.id} 的 README:${readmePath}`);
+    }
+    return ok("README 命令:\n/task readme sync <任务ID|all> [--dry-run] 同步任务 README 自动生成区域\n/task readme sync-all 同步所有活跃任务 README 和全局总览");
+  }
+
+  if (sub === "todo") {
+    const action = positional[1]?.toLowerCase();
+    if (action === "sync") {
+      const idOrAll = positional[2]?.trim();
+      const direction = (flags.direction as string) || "from-steps";
+      if (direction !== "from-steps" && direction !== "to-steps") {
+        return ok("错误:direction 只能是 from-steps 或 to-steps");
+      }
+      if (idOrAll === "all" || !idOrAll) {
+        const dryRun = flags.dryRun === true;
+        if (dryRun) {
+          return ok("⚠️  dry-run 模式,不会实际写入文件");
+        }
+        const { total, updated } = await TodoSync.syncAllTodos();
+        return ok(`✅ 已同步 ${updated}/${total} 个任务的待办列表,已更新全局待办汇总 tasks/TODO.md`);
+      }
+      // 同步单个任务
+      const resolved = await resolveTaskId(im, idOrAll);
+      if ("error" in resolved) return ok(resolved.error);
+      const task = await im.readTask(resolved.id);
+      if (!task) return ok(`未找到任务:${resolved.id}`);
+      // 需要编辑权限
+      const perm = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
+      if (!perm.allowed) return ok(`权限不足:${perm.reason}`);
+      const { updated } = await TodoSync.syncTaskTodo(task, direction as any);
+      return updated ?
+        ok(`✅ 已同步任务 ${resolved.id} 的待办列表(方向:${direction})`) :
+        ok(`i️  任务 ${resolved.id} 的待办列表无需更新`);
+    }
+    return ok("待办命令:\n/task todo sync <任务ID|all> [--direction=from-steps|to-steps] [--dry-run] 同步任务待办列表与 steps\n默认方向 from-steps:根据 YAML steps 更新正文待办;to-steps:根据正文待办勾选状态更新 steps 状态");
+  }
+
+  return ok(`未知子命令:${sub}\n${helpText()}`);
 }
 
 function formatFileSize(bytes: number): string {
@@ -1158,11 +1218,13 @@ function helpText(): string {
 /task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）
 /task health | recover 系统健康检查与异常任务恢复
 /task backup (create|restore) 全量备份与恢复
-状态与索引：pause/resume/retry/cancel/archive；update 支持 --revision 乐观锁；step 更新 YAML 步骤；log 写入 task-logs/（不 bump revision）
-logs：只读 tail 日志 [--tail=] [--date=] [--sender=]；show 含步骤进度与负责人
-next：依赖阻塞 + 可调度步骤（互斥组、depends_on）；alerts：截止逾期与 failed 扫描
-export：导出任务为 markdown|json|csv 格式
-权限控制：私有任务仅创建者和负责人可见，不同角色权限隔离
-配置：插件 agentSend；环境 OPENCLAW_BIN、GLOBAL_TASK_AGENT_TIMEOUT_MS、GLOBAL_TASK_SYSTEM_SKIP_AGENT_SEND=1
-宿主契约：global-task-system.requestNewSession（schema ${GLOBAL_TASK_HOST_ACTION_SCHEMA}）`;
+/task readme sync <任务ID|all> 同步任务 README 自动生成区域与全局任务总览
+/task todo sync <任务ID|all> [--direction=from-steps|to-steps] 同步待办列表与 steps 状态
+状态与索引:pause/resume/retry/cancel/archive;update 支持 --revision 乐观锁;step 更新 YAML 步骤;log 写入 task-logs/(不 bump revision)
+logs:只读 tail 日志 [--tail=] [--date=] [--sender=];show 含步骤进度与负责人
+next:依赖阻塞 + 可调度步骤(互斥组、depends_on);alerts:截止逾期与 failed 扫描
+export:导出任务为 markdown|json|csv 格式
+权限控制:私有任务仅创建者和负责人可见,不同角色权限隔离
+配置:插件 agentSend;环境 OPENCLAW_BIN、GLOBAL_TASK_AGENT_TIMEOUT_MS、GLOBAL_TASK_SYSTEM_SKIP_AGENT_SEND=1
+宿主契约:global-task-system.requestNewSession(schema ${GLOBAL_TASK_HOST_ACTION_SCHEMA})`;
 }

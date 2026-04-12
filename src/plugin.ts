@@ -7,6 +7,7 @@ import {
   resolveAgentSendRouting,
 } from "./plugin-config.js";
 import { resolveWorkspaceRoot } from "./config.js";
+import { LockWatchdog } from "./modules/lock-watchdog.js";
 
 /** OpenClaw 宿主可传入的上下文（字段名以实际宿主为准，此处兼容常见命名） */
 export interface OpenClawPluginHostContext {
@@ -124,6 +125,9 @@ const TASK_COMMAND_DESCRIPTION =
  * 仅返回 { commands: [...] } 会被宿主忽略，命令不会注册。
  */
 export function register(api: OpenClawPluginApiLike): void {
+  // 启动锁看门狗
+  LockWatchdog.start().catch((e: Error) => console.error('启动 LockWatchdog 失败:', e));
+  
   api.registerCommand({
     name: "task",
     description: TASK_COMMAND_DESCRIPTION,

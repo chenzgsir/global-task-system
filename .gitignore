@@ -5,6 +5,7 @@ dist/
 test-*.ts
 /tmp/
 tmp-test-workspace/
+tmp-test-workspace-*/
 /tasks/
 /backups/
 /task-logs/

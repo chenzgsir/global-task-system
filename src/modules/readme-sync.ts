@@ -3,13 +3,14 @@ import path from 'path'
 import { Task } from '../storage/task.js'
 import { resolveWorkspaceRoot } from '../config.js'
 
-const rootDir = resolveWorkspaceRoot()
+// rootDir 动态获取，避免模块加载时缓存
 
 const AUTO_GEN_BEGIN = '<!-- AUTO-GENERATED-BY-OPENCLAW-TASK:BEGIN -->'
 const AUTO_GEN_END = '<!-- AUTO-GENERATED-BY-OPENCLAW-TASK:END -->'
 
 export class ReadmeSync {
   static async syncTaskReadme(task: Task): Promise<string> {
+    const rootDir = resolveWorkspaceRoot()
     const readmePath = task.frontMatter.readme_path || path.join('task-assets', task.frontMatter.task_id, 'README.md')
     const fullReadmePath = path.join(rootDir, readmePath)
     
@@ -47,6 +48,7 @@ export class ReadmeSync {
   }
 
   static async syncAllTasksReadme(): Promise<{ total: number; updated: number }> {
+    const rootDir = resolveWorkspaceRoot()
     // 读取活跃索引
     const activeIndexPath = path.join(rootDir, 'tasks', 'active_index.json')
     let activeIndex: any = { tasks: [] }
@@ -96,7 +98,10 @@ export class ReadmeSync {
   }
 
   private static async syncGlobalReadme(tasks: any[]): Promise<void> {
+    const rootDir = resolveWorkspaceRoot()
     const globalReadmePath = path.join(rootDir, 'tasks', 'README.md')
+    // 确保tasks目录存在
+    await fs.mkdir(path.dirname(globalReadmePath), { recursive: true })
     const now = new Date().toISOString()
     
     let content = `${AUTO_GEN_BEGIN}\n# 全局任务总览\n\n生成时间: ${now}\n\n## 活跃任务列表\n\n| ID | 标题 | 状态 | 优先级 | 截止时间 | 负责人 |\n|----|------|------|--------|----------|--------|\n`

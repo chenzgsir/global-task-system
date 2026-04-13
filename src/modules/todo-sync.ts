@@ -3,7 +3,9 @@ import path from 'path'
 import { Task } from '../storage/task.js'
 import { resolveWorkspaceRoot } from '../config.js'
 
-const rootDir = resolveWorkspaceRoot()
+const FM_BOUNDARY = "---";
+
+// rootDir 动态获取，避免模块加载时缓存
 
 const TODO_SECTION_HEADER = '## 待办事项'
 const STEP_ANCHOR_REGEX = /<!--\s*step:([a-zA-Z0-9_-]+)\s*-->/
@@ -12,39 +14,55 @@ export type SyncDirection = 'from-steps' | 'to-steps'
 
 export class TodoSync {
   static async syncTaskTodo(task: Task, direction: SyncDirection = 'from-steps', isArchived: boolean = false): Promise<{ updated: boolean }> {
-    const taskPath = path.join(rootDir, 'tasks', isArchived ? 'archived' : 'active', `${task.frontMatter.task_id}.md`)
+    const rootDir = resolveWorkspaceRoot()
+    const taskDir = path.join(rootDir, 'tasks', isArchived ? 'archived' : 'active')
+    // 确保目录存在
+    await fs.mkdir(taskDir, { recursive: true })
+    const taskPath = path.join(taskDir, `${task.frontMatter.task_id}.md`)
     const content = await fs.readFile(taskPath, 'utf-8')
 
     let lines = content.split('\n')
     const todoStartIndex = lines.findIndex(line => line.trim().startsWith(TODO_SECTION_HEADER))
+    let updated = false
 
     if (todoStartIndex === -1) {
       // 没有待办区域,添加一个
       lines.push('', TODO_SECTION_HEADER, '')
+      updated = true
     }
 
-    let updated = false
-
     if (direction === 'from-steps') {
-      updated = await this.syncFromSteps(task, lines, todoStartIndex === -1 ? lines.length - 1 : todoStartIndex)
+      const syncUpdated = await this.syncFromSteps(task, lines, todoStartIndex === -1 ? lines.length - 1 : todoStartIndex)
+      updated = updated || syncUpdated
     } else {
       updated = await this.syncToSteps(task, lines, todoStartIndex)
     }
 
     if (updated) {
+      if (direction === 'to-steps') {
+        // 待办同步到步骤时，需要把更新后的步骤写入FrontMatter保存到文件
+        const content = lines.join('\n')
+        const end = content.indexOf(`\n${FM_BOUNDARY}\n`, 3)
+        if (end !== -1) {
+          // 保留原有body内容，替换FrontMatter
+          const body = content.slice(end + 5)
+          const newTask = task.bumpRevision({ steps: task.frontMatter.steps })
+          const newMarkdown = newTask.toMarkdown()
+          const newFmPart = newMarkdown.split(`\n${FM_BOUNDARY}\n`)[0] + `\n${FM_BOUNDARY}\n`
+          lines = (newFmPart + body).split('\n')
+        }
+      }
       // 写入文件
       const tempPath = `${taskPath}.tmp.${Date.now()}`
       await fs.writeFile(tempPath, lines.join('\n'), 'utf-8')
       await fs.rename(tempPath, taskPath)
-
-      // 更新任务的revision
-      const updatedTask = task.bumpRevision({})
     }
 
     return { updated }
   }
 
   static async syncAllTodos(): Promise<{ total: number; updated: number }> {
+    const rootDir = resolveWorkspaceRoot()
     // 读取活跃索引
     const activeIndexPath = path.join(rootDir, 'tasks', 'active_index.json')
     let activeIndex: any = { tasks: [] }
@@ -77,6 +95,10 @@ export class TodoSync {
   private static async syncFromSteps(task: Task, lines: string[], todoStartIndex: number): Promise<boolean> {
     const steps = task.frontMatter.steps || []
     let updated = false
+    // 当没有步骤时，只要待办区域是空的，就认为有更新（因为添加了待办区域头部）
+    if (steps.length === 0) {
+      return true
+    }
 
     // 找到待办区域的结束位置(下一个##或文件末尾)
     let todoEndIndex = lines.length
@@ -167,7 +189,11 @@ export class TodoSync {
   }
 
   private static async generateGlobalTodo(tasks: any[]): Promise<void> {
-    const globalTodoPath = path.join(rootDir, 'tasks', 'TODO.md')
+    const rootDir = resolveWorkspaceRoot()
+    const tasksDir = path.join(rootDir, 'tasks')
+    // 确保tasks目录存在
+    await fs.mkdir(tasksDir, { recursive: true })
+    const globalTodoPath = path.join(tasksDir, 'TODO.md')
     const now = new Date().toISOString()
 
     let content = `# 全局待办汇总\n\n生成时间: ${now}\n\n`

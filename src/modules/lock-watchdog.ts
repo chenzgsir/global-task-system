@@ -3,7 +3,7 @@ import path from 'path'
 import { resolveWorkspaceRoot } from '../config.js'
 import { nowUtcIso } from '../utils/time.js'
 
-const rootDir = resolveWorkspaceRoot()
+// rootDir 动态获取，避免模块加载时缓存
 
 export interface LockFile {
   holder_agent_id: string
@@ -27,6 +27,7 @@ export class LockWatchdog {
     
     // 定时扫描
     this.intervalId = setInterval(async () => {
+      if (!this.isRunning) return
       await this.scanAndCleanExpiredLocks()
     }, intervalMs)
     
@@ -43,7 +44,10 @@ export class LockWatchdog {
   }
 
   static async scanAndCleanExpiredLocks(): Promise<{ cleaned: number; total: number }> {
+    const rootDir = resolveWorkspaceRoot()
     const activeDir = path.join(rootDir, 'tasks', 'active')
+    await fs.mkdir(activeDir, { recursive: true })
+    
     let cleaned = 0
     let total = 0
     
@@ -85,7 +89,11 @@ export class LockWatchdog {
   }
 
   static async acquireStepLock(taskId: string, stepId: string, holderAgentId: string, leaseSec: number = 60, sessionId?: string, pid?: number): Promise<boolean> {
-    const lockPath = path.join(rootDir, 'tasks', 'active', `${taskId}.step-${stepId}.lock`)
+    const rootDir = resolveWorkspaceRoot()
+    const activeDir = path.join(rootDir, 'tasks', 'active')
+    await fs.mkdir(activeDir, { recursive: true })
+    
+    const lockPath = path.join(activeDir, `${taskId}.step-${stepId}.lock`)
     const now = nowUtcIso()
     const leaseUntil = new Date(new Date(now).getTime() + leaseSec * 1000).toISOString().replace(/\.\d+Z$/, 'Z')
     
@@ -124,12 +132,18 @@ export class LockWatchdog {
       return false
     } catch (e) {
       // 锁不存在，创建
-      await fs.writeFile(lockPath, JSON.stringify(lock, null, 2), 'utf-8')
-      return true
+      try {
+        await fs.writeFile(lockPath, JSON.stringify(lock, null, 2), 'utf-8')
+        return true
+      } catch (writeErr) {
+        console.error('写入锁文件失败:', writeErr)
+        return false
+      }
     }
   }
 
   static async releaseStepLock(taskId: string, stepId: string, holderAgentId?: string): Promise<boolean> {
+    const rootDir = resolveWorkspaceRoot()
     const lockPath = path.join(rootDir, 'tasks', 'active', `${taskId}.step-${stepId}.lock`)
     try {
       if (holderAgentId) {

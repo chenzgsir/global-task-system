@@ -41,6 +41,7 @@ export class Task {
     deadline?: string | null;
     assignees?: string[];
     tags?: string[];
+    status?: TaskStatus;
   }): Task {
     const ts = nowUtcIso();
     const fm: TaskFrontMatter = {
@@ -55,7 +56,7 @@ export class Task {
       updated_at: ts,
       deadline: params.deadline ?? null,
       priority: params.priority ?? "medium",
-      status: "pending",
+      status: params.status ?? "pending",
       last_error: null,
       assignees: params.assignees ?? [],
       dependencies: [],

@@ -4,6 +4,7 @@ dist/
 .DS_Store
 test-*.ts
 /tmp/
+tmp-test-workspace/
 /tasks/
 /backups/
 /task-logs/

@@ -83,6 +83,10 @@ async function main() {
   const archiveResult = await im.archiveTask(task1.frontMatter.task_id);
   console.log(`✅ ${archiveResult.message}`);
 
+  console.log("\n=== 示例6: 恢复归档任务 ===");
+  const unarchiveResult = await im.unarchiveTask(task1.frontMatter.task_id);
+  console.log(`✅ ${unarchiveResult.message}`);
+
   // 清理
   await fs.rm(workspace, { recursive: true, force: true });
   console.log("\n✅ 示例运行完毕，临时文件已清理");

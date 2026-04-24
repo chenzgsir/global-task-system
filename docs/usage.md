@@ -65,6 +65,9 @@
 # 归档任务
 /task archive <任务ID>
 
+# 恢复归档任务
+/task unarchive <任务ID>
+
 # 删除任务
 /task delete <任务ID> [--force]
 ```
@@ -99,7 +102,46 @@
 /task export <任务ID> csv
 ```
 
-#### 10. 其他命令
+#### 10. 附件管理
+```bash
+# 上传附件
+/task attachment upload <任务ID> <本地文件路径> [--sender=上传者]
+
+# 列出附件
+/task attachment list <任务ID>
+
+# 下载附件
+/task attachment download <任务ID> <附件ID|文件名> [--output=保存路径]
+
+# 删除附件
+/task attachment delete <任务ID> <附件ID>
+```
+
+#### 11. 系统管理
+```bash
+# 系统健康检查（扫描异常任务）
+/task health
+
+# 恢复异常任务
+/task recover <任务ID>
+
+# 创建全量备份
+/task backup create [--keep=7]
+
+# 从备份恢复
+/task backup restore <备份路径> [--overwrite]
+```
+
+#### 12. 增强功能
+```bash
+# 同步任务 README
+/task readme sync <任务ID|all> [--dry-run]
+
+# 同步任务待办列表
+/task todo sync <任务ID|all> [--direction=from-steps|to-steps] [--dry-run]
+```
+
+#### 13. 其他命令
 ```bash
 # 查看任务告警（逾期、失败任务）
 /task alerts

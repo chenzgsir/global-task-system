@@ -22,7 +22,14 @@ export class TodoSync {
     const content = await fs.readFile(taskPath, 'utf-8')
 
     let lines = content.split('\n')
-    const todoStartIndex = lines.findIndex(line => line.trim().startsWith(TODO_SECTION_HEADER))
+    // 找到最后一个待办事项区域（处理 body 默认包含待办区域的情况）
+    let todoStartIndex = -1
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].trim().startsWith(TODO_SECTION_HEADER)) {
+        todoStartIndex = i
+        break
+      }
+    }
     let updated = false
 
     if (todoStartIndex === -1) {
@@ -141,6 +148,11 @@ export class TodoSync {
       if (!line.match(STEP_ANCHOR_REGEX) && line.trim().startsWith('- [')) {
         newTodoLines.push(line)
       }
+    }
+
+    // 如果后面还有内容，保留一个空行分隔
+    if (todoEndIndex < lines.length && newTodoLines.length > 0 && newTodoLines[newTodoLines.length - 1].trim() !== '') {
+      newTodoLines.push('')
     }
 
     // 替换待办区域

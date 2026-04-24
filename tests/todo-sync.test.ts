@@ -87,7 +87,7 @@ describe('TodoSync', () => {
     expect(updatedContent).toContain('- [x] 这是一个已完成的自由待办项') // 自由待办项保留
   })
 
-  it.skip('should sync todo checkbox state back to steps when direction is to-steps', async () => {
+  it('should sync todo checkbox state back to steps when direction is to-steps', async () => {
     // 创建测试任务
     const task = Task.createNew({
       taskId: testTaskId,

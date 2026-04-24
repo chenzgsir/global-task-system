@@ -61,6 +61,8 @@ export interface ActiveIndexEntry {
   block_reason: string | null;
   visibility: "private" | "public";
   creator: string;
+  /** 任务级依赖ID列表，用于增量计算阻塞标志（V1.2.0） */
+  dependencies?: string[];
 }
 
 export interface ActiveIndex {

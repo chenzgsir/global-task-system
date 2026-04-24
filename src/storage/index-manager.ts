@@ -134,7 +134,7 @@ export class IndexManager {
   }
 
   /** 先落盘 .md，再更新索引（设计 2.5）；新任务仅写入 active/ */
-  async saveTask(task: Task): Promise<void> {
+  async saveTask(task: Task, options?: { skipRecompute?: boolean }): Promise<void> {
     await this.ensureLayout();
     const taskId = task.frontMatter.task_id;
     const loc = await this.locateTaskFile(taskId);
@@ -170,12 +170,69 @@ export class IndexManager {
         await this.writeActiveIndex(aidx);
       }
 
-      await this.recomputeBlockedFlagsUnlocked();
+      if (!options?.skipRecompute) {
+        await this.recomputeBlockedFlagsUnlocked();
+      }
       const rel =
         loc === "archived"
           ? `archived/${taskId}.md`
           : `active/${taskId}.md`;
       await this.touchRebuildStateForPath(rel);
+    });
+  }
+
+  /**
+   * 批量保存任务，仅最后计算一次阻塞标志，显著提升批量创建性能。
+   */
+  async saveTasksBulk(tasks: Task[]): Promise<void> {
+    if (tasks.length === 0) return;
+    await this.ensureLayout();
+
+    await withTasksLock(this.paths.tasksDir, async () => {
+      for (const task of tasks) {
+        const taskId = task.frontMatter.task_id;
+        const loc = await this.locateTaskFile(taskId);
+        const md = task.toMarkdown();
+        const filePath =
+          loc === "archived"
+            ? this.archivedTaskFilePath(taskId)
+            : this.activeTaskFilePath(taskId);
+        await atomicWriteFile(filePath, md);
+
+        if (loc === "archived") {
+          const aidx = await this.loadActiveIndex();
+          aidx.tasks = aidx.tasks.filter((t) => t.task_id !== taskId);
+          await this.writeActiveIndex(aidx);
+          const arc = await this.loadArchiveIndex();
+          const entry = task.toIndexEntry("archived");
+          const ix = arc.tasks.findIndex((t) => t.task_id === entry.task_id);
+          if (ix >= 0) arc.tasks[ix] = entry;
+          else arc.tasks.push(entry);
+          await this.writeArchiveIndex(arc);
+        } else {
+          const arc = await this.loadArchiveIndex();
+          arc.tasks = arc.tasks.filter((t) => t.task_id !== taskId);
+          await this.writeArchiveIndex(arc);
+          const aidx = await this.loadActiveIndex();
+          const entry = task.toIndexEntry("active");
+          const ix = aidx.tasks.findIndex((t) => t.task_id === entry.task_id);
+          if (ix >= 0) aidx.tasks[ix] = entry;
+          else aidx.tasks.push(entry);
+          await this.writeActiveIndex(aidx);
+        }
+      }
+
+      await this.recomputeBlockedFlagsUnlocked();
+
+      for (const task of tasks) {
+        const taskId = task.frontMatter.task_id;
+        const loc = await this.locateTaskFile(taskId);
+        const rel =
+          loc === "archived"
+            ? `archived/${taskId}.md`
+            : `active/${taskId}.md`;
+        await this.touchRebuildStateForPath(rel);
+      }
     });
   }
 
@@ -260,26 +317,40 @@ export class IndexManager {
 
     const newTasks: ActiveIndexEntry[] = [];
     for (const e of activeIdx.tasks) {
-      const t = await this.readTask(e.task_id);
-      if (!t) {
-        newTasks.push({ ...e, blocked: false, block_reason: null });
+      // V1.2.0 优化：优先使用索引中的依赖信息，避免文件读取
+      const deps = e.dependencies;
+      // 如果索引中缺少依赖信息（旧数据），回退到文件读取
+      if (!Array.isArray(deps)) {
+        const t = await this.readTask(e.task_id);
+        if (!t) {
+          newTasks.push({ ...e, blocked: false, block_reason: null });
+          continue;
+        }
+        const fm = t.frontMatter;
+        const { blocked, block_reason } = computeDependencyBlock(
+          fm.dependencies,
+          statusMap
+        );
+        newTasks.push({
+          ...e,
+          title: fm.title,
+          status: fm.status,
+          priority: fm.priority,
+          deadline: fm.deadline,
+          updated_at: fm.updated_at,
+          assignees: [...fm.assignees],
+          visibility: fm.visibility,
+          creator: fm.creator,
+          blocked,
+          block_reason,
+          dependencies: [...fm.dependencies],
+        });
         continue;
       }
-      const fm = t.frontMatter;
-      const { blocked, block_reason } = computeDependencyBlock(
-        fm.dependencies,
-        statusMap
-      );
+
+      const { blocked, block_reason } = computeDependencyBlock(deps, statusMap);
       newTasks.push({
         ...e,
-        title: fm.title,
-        status: fm.status,
-        priority: fm.priority,
-        deadline: fm.deadline,
-        updated_at: fm.updated_at,
-        assignees: [...fm.assignees],
-        visibility: fm.visibility,
-        creator: fm.creator,
         blocked,
         block_reason,
       });

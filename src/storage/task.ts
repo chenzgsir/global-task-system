@@ -153,6 +153,7 @@ export class Task {
       block_reason: null,
       visibility: fm.visibility,
       creator: fm.creator,
+      dependencies: [...fm.dependencies],
     };
   }
 }

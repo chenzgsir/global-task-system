@@ -721,6 +721,21 @@ export async function executeTaskCommand(
     return ok(r.message);
   }
 
+  if (sub === "unarchive") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法:/task unarchive <任务ID|前缀>");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
+    const loc = await im.locateTaskFile(resolved.id);
+    if (loc !== "archived") {
+      return ok(`任务不在归档区，当前位置：${loc ?? "未知"}`);
+    }
+    const r = await im.unarchiveTask(resolved.id);
+    return ok(r.message);
+  }
+
   if (sub === "update") {
     const id = positional[1]?.trim();
     if (!id) {
@@ -734,7 +749,7 @@ export async function executeTaskCommand(
     if (!task) return ok(`未找到任务:${resolved.id}`);
     const loc = await im.locateTaskFile(resolved.id);
     if (loc === "archived") {
-      return ok("已归档任务请使用专用流程恢复后再改(当前未实现 unarchive)");
+      return ok("已归档任务不可直接修改,请先使用 /task unarchive 恢复后再操作");
     }
     if (typeof flags.revision === "string" && flags.revision.length > 0) {
       const exp = Number(flags.revision);
@@ -1214,7 +1229,7 @@ function formatFileSize(bytes: number): string {
 function helpText(): string {
   return `全局任务系统 V1.0.0
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
-/task pause | resume | cancel | retry | archive | update | step | log | logs | alerts | next | export
+/task pause | resume | cancel | retry | archive | unarchive | update | step | log | logs | alerts | next | export
 /task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）
 /task health | recover 系统健康检查与异常任务恢复
 /task backup (create|restore) 全量备份与恢复

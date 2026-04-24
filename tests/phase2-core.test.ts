@@ -204,5 +204,14 @@ describe("executeTaskCommand 第二阶段", () => {
 
     const listAr = await executeTaskCommand("/task list --archive", ctx);
     expect(listAr.text).toContain("归档测");
+
+    const unarc = await executeTaskCommand(`/task unarchive ${id}`, ctx);
+    expect(unarc.text).toContain("已恢复");
+
+    const listAfter = await executeTaskCommand("/task list", ctx);
+    expect(listAfter.text).toContain("归档测");
+
+    const listAr2 = await executeTaskCommand("/task list --archive", ctx);
+    expect(listAr2.text).toContain("无匹配任务");
   });
 });

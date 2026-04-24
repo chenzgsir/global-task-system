@@ -289,6 +289,51 @@ export class IndexManager {
     });
   }
 
+  /**
+   * 将 archived/ 下任务移回 active/，恢复为 completed 状态。
+   */
+  async unarchiveTask(taskId: string): Promise<{ ok: boolean; message: string }> {
+    await this.ensureLayout();
+    return withTasksLock(this.paths.tasksDir, async () => {
+      const loc = await this.locateTaskFile(taskId);
+      if (loc !== "archived") {
+        return {
+          ok: false,
+          message:
+            loc === "active"
+              ? `任务已在活跃目录：${taskId}`
+              : `任务不存在：${taskId}`,
+        };
+      }
+      const raw = await fs.readFile(this.archivedTaskFilePath(taskId), "utf8");
+      const task = Task.parse(raw);
+      const next = task.bumpRevision({ status: "completed" });
+      const dest = this.activeTaskFilePath(taskId);
+      await atomicWriteFile(dest, next.toMarkdown());
+      try {
+        await fs.unlink(this.archivedTaskFilePath(taskId));
+      } catch (e: unknown) {
+        const err = e as NodeJS.ErrnoException;
+        if (err.code !== "ENOENT") throw e;
+      }
+
+      const arc = await this.loadArchiveIndex();
+      arc.tasks = arc.tasks.filter((t) => t.task_id !== taskId);
+      await this.writeArchiveIndex(arc);
+
+      const aidx = await this.loadActiveIndex();
+      const entry = next.toIndexEntry("active");
+      const ix = aidx.tasks.findIndex((t) => t.task_id === entry.task_id);
+      if (ix >= 0) aidx.tasks[ix] = entry;
+      else aidx.tasks.push(entry);
+      await this.writeActiveIndex(aidx);
+
+      await this.recomputeBlockedFlagsUnlocked();
+      await this.touchRebuildStateForPath(`active/${taskId}.md`);
+      return { ok: true, message: `已恢复任务 ${taskId}（active/${taskId}.md）` };
+    });
+  }
+
   private async removeStepLocksForTask(taskId: string): Promise<void> {
     let names: string[] = [];
     try {

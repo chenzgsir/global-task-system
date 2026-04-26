@@ -35,7 +35,7 @@
   "commands": [
     {
       "prefix": "/task",
-      "summary": "任务：new/show/edit 写焦点+bootstrap 并返回 host_actions 请求宿主新建会话"
+      "summary": "全局任务：new/list/show/edit、生命周期、step/log/logs、alerts/next、归档与索引"
     }
   ]
 }

@@ -90,7 +90,55 @@
 /task logs <任务ID> [--tail=100] [--date=2026-04-07] [--sender=agent:worker]
 ```
 
-#### 9. 导出任务
+#### 9. 统计报表
+```bash
+# 查看活跃任务统计
+/task stats
+
+# 包含归档任务的统计
+/task stats --archive
+```
+输出包括：任务总数、按状态/优先级分布、完成率、逾期任务数、负责人工作量、近期趋势等。
+
+#### 10. 全文搜索
+```bash
+# 按关键词搜索（支持标题、描述、标签）
+/task search <关键词>
+
+# 搜索并过滤状态
+/task search 登录 --status=pending,in_progress
+
+# 搜索并过滤优先级
+/task search API --priority=high
+
+# 搜索并指定负责人
+/task search 测试 --assignee=agent:qa
+
+# 包含归档任务搜索
+/task search 旧功能 --archive
+
+# 限制返回数量
+/task search 功能 --limit=10
+```
+搜索支持拼音：
+- 全拼搜索：`/task search denglu` 可匹配 "登录"
+- 首字母搜索：`/task search dl` 可匹配 "登录"
+
+#### 11. 克隆任务
+```bash
+# 克隆任务（默认标题添加 "(复制)"）
+/task clone <任务ID|前缀>
+
+# 克隆并指定新标题
+/task clone <任务ID|前缀> "新任务标题"
+```
+克隆会：
+- 复制任务元数据（标题、描述、优先级等）
+- 复制步骤结构（但重置为 pending 状态）
+- 清空依赖关系和完成记录
+- 生成新的任务ID
+
+#### 12. 导出任务
 ```bash
 # 导出为Markdown
 /task export <任务ID> markdown
@@ -102,7 +150,7 @@
 /task export <任务ID> csv
 ```
 
-#### 10. 附件管理
+#### 13. 附件管理
 ```bash
 # 上传附件
 /task attachment upload <任务ID> <本地文件路径> [--sender=上传者]
@@ -132,7 +180,7 @@
 /task backup restore <备份路径> [--overwrite]
 ```
 
-#### 12. 增强功能
+#### 14. 增强功能
 ```bash
 # 同步任务 README
 /task readme sync <任务ID|all> [--dry-run]
@@ -141,7 +189,7 @@
 /task todo sync <任务ID|all> [--direction=from-steps|to-steps] [--dry-run]
 ```
 
-#### 13. 其他命令
+#### 15. 其他命令
 ```bash
 # 查看任务告警（逾期、失败任务）
 /task alerts

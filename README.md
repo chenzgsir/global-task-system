@@ -30,6 +30,16 @@ npm install @openclaw/global-task-system
 
 # 追加执行日志
 /task log <task-id> "完成前端页面开发，正在联调接口"
+
+# 统计报表
+/task stats
+
+# 全文搜索（支持拼音）
+/task search 登录
+/task search denglu
+
+# 克隆任务
+/task clone <task-id> "新任务标题"
 ```
 
 更多完整命令请查看 [使用文档](./docs/usage.md)
@@ -41,9 +51,9 @@ npm install @openclaw/global-task-system
 - 增强层：锁看门狗、README同步、待办同步模块
 
 ## ✅ 状态
-- 当前版本：V1.2.1 归档恢复版
-- 测试覆盖率：100%，所有功能测试通过
-- 性能：支持1000+任务批量创建 < 7s，列表查询 < 5ms
+- 当前版本：V1.2.2 统计搜索克隆版
+- 测试覆盖率：100%，所有功能测试通过（54个测试）
+- 性能：支持1000+任务批量创建 < 7s，列表查询 < 5ms，全文搜索 < 100ms
 
 ## 📚 文档
 - [开发计划](./DEVELOPMENT_PLAN.md)

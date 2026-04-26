@@ -55,6 +55,8 @@ import { TodoSync } from '../modules/todo-sync.js';
 import { scanAbnormalTasks, autoRecoverTask } from "../modules/recovery.js";
 import { createFullBackup, restoreFromBackup } from "../modules/backup.js";
 import { checkTaskPermission, type PermissionAction } from "../modules/permissions.js";
+import { computeTaskStats, formatStatsMarkdown } from "../modules/stats.js";
+import { searchTasks, formatSearchResults } from "../modules/search.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -1216,6 +1218,71 @@ export async function executeTaskCommand(
     return ok("待办命令:\n/task todo sync <任务ID|all> [--direction=from-steps|to-steps] [--dry-run] 同步任务待办列表与 steps\n默认方向 from-steps:根据 YAML steps 更新正文待办;to-steps:根据正文待办勾选状态更新 steps 状态");
   }
 
+  if (sub === "stats") {
+    const includeArchive = flags.archive === true;
+    const stats = await computeTaskStats(im, { includeArchive });
+    return ok(formatStatsMarkdown(stats, { includeArchive }));
+  }
+
+  if (sub === "search") {
+    const query = positional.slice(1).join(" ").trim();
+    if (!query) return ok("用法:/task search <关键词> [--status=pending,in_progress] [--priority=high] [--assignee=xxx] [--archive]");
+    const statusFilter = typeof flags.status === "string" ? flags.status.split(",").map((s: string) => s.trim()).filter(Boolean) as TaskStatus[] : undefined;
+    const priorityFilter = typeof flags.priority === "string" ? flags.priority.split(",").map((s: string) => s.trim()).filter(Boolean) as Priority[] : undefined;
+    const assigneeFilter = typeof flags.assignee === "string" ? flags.assignee.split(",").map((s: string) => s.trim()).filter(Boolean) : undefined;
+    const includeArchive = flags.archive === true;
+    const limit = typeof flags.limit === "string" ? parseInt(flags.limit, 10) : undefined;
+    const results = await searchTasks(im, {
+      query,
+      status: statusFilter,
+      priority: priorityFilter,
+      assignee: assigneeFilter,
+      includeArchive,
+      limit,
+    });
+    return ok(formatSearchResults(results, query));
+  }
+
+  if (sub === "clone") {
+    const id = positional[1]?.trim();
+    const newTitle = positional.slice(2).join(" ").trim();
+    if (!id) return ok("用法:/task clone <任务ID|前缀> [新标题]");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const source = await im.readTask(resolved.id);
+    if (!source) return ok(`未找到任务:${resolved.id}`);
+    const perm = checkTaskPermission(source.frontMatter, ctx.creator, "view");
+    if (!perm.allowed) return ok(`权限不足:${perm.reason}`);
+    const clonedId = newTaskId();
+    const ts = nowUtcIso();
+    const clonedFm: TaskFrontMatter = {
+      ...source.frontMatter,
+      task_id: clonedId,
+      title: newTitle || `${source.frontMatter.title} (复制)`,
+      status: "pending",
+      created_at: ts,
+      updated_at: ts,
+      revision: 1,
+      last_error: null,
+      accepted_by: null,
+      accepted_at: null,
+      acceptance_status: "pending",
+      assignees: source.frontMatter.assignees.length > 0 ? [...source.frontMatter.assignees] : [],
+      dependencies: [],
+      steps: source.frontMatter.steps.map((s) => ({
+        ...s,
+        status: "pending" as const,
+        completed_at: null,
+        error_at: undefined,
+        error_code: undefined,
+        error_message: undefined,
+      })),
+    };
+    const clonedTask = new Task(clonedFm, source.body);
+    await im.saveTask(clonedTask);
+    return ok(`✅ 已克隆任务 ${resolved.id} → ${clonedId}\n标题:${clonedFm.title}\n请使用 /task show ${clonedId} 查看详情`);
+  }
+
   return ok(`未知子命令:${sub}\n${helpText()}`);
 }
 
@@ -1227,9 +1294,12 @@ function formatFileSize(bytes: number): string {
 }
 
 function helpText(): string {
-  return `全局任务系统 V1.2.1
+  return `全局任务系统 V1.2.2
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
 /task pause | resume | cancel | retry | archive | unarchive | update | step | log | logs | alerts | next | export
+/task clone <任务ID|前缀> [新标题] 克隆任务（复制步骤结构）
+/task stats [--archive] 任务统计报表
+/task search <关键词> [--status=xxx] [--priority=xxx] [--assignee=xxx] [--archive] 全文搜索任务（支持拼音）
 /task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）
 /task health | recover 系统健康检查与异常任务恢复
 /task backup (create|restore) 全量备份与恢复

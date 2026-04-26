@@ -59,6 +59,19 @@ import { computeTaskStats, formatStatsMarkdown } from "../modules/stats.js";
 import { searchTasks, formatSearchResults } from "../modules/search.js";
 import { createTaskSnapshot, listTaskSnapshots } from "../modules/snapshot.js";
 import { cleanArchivedTasks } from "../modules/cleanup.js";
+import {
+  emitTaskCreated,
+  emitTaskStatusChanged,
+  emitTaskCompleted,
+  emitTaskFailed,
+  emitTaskApproved,
+  emitStepUpdated,
+  emitLogAdded,
+  emitTaskDeleted,
+  emitTaskArchived,
+} from "../modules/events.js";
+import { getWebhookManager } from "../modules/webhook.js";
+import { getNotifierDispatcher } from "../modules/notifiers/index.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -424,6 +437,7 @@ export async function executeTaskCommand(
       assignees,
     });
     await im.saveTask(task);
+    emitTaskCreated(task.frontMatter);
     return focusTaskAndRequestHostNewSession(
       ctx,
       root,
@@ -587,10 +601,14 @@ export async function executeTaskCommand(
     if ("error" in resolved) return ok(resolved.error);
     const fullId = resolved.id;
     const force = flags.force === true;
+    const taskBeforeDelete = await im.readTask(fullId);
     const r = await im.deleteTask(fullId, { force });
     if (r.ok) {
       const sess = await readTaskSession(root);
       if (sess?.task_id === fullId) await clearTaskSession(root);
+      if (taskBeforeDelete) {
+        emitTaskDeleted(fullId, ctx.creator ?? "system", taskBeforeDelete.frontMatter.title);
+      }
     }
     return ok(r.message);
   }
@@ -707,6 +725,7 @@ export async function executeTaskCommand(
       last_error: null,
     });
     await im.saveTask(next);
+    emitTaskStatusChanged(resolved.id, task.frontMatter.status, trans.next, ctx.creator ?? "system");
     return ok(`已重试:任务 ${resolved.id} → in_progress`);
   }
 
@@ -728,6 +747,7 @@ export async function executeTaskCommand(
       accepted_at: nowUtcIso(),
     });
     await im.saveTask(next);
+    emitTaskApproved(resolved.id, by ?? "user:default", "accepted");
     return ok(`✅ 任务 ${resolved.id} 已验收通过(验收人:${by ?? "user:default"})`);
   }
 
@@ -743,6 +763,7 @@ export async function executeTaskCommand(
       return ok(`仅 completed 或 canceled 状态的任务可归档,当前状态为 ${task.frontMatter.status}`);
     }
     const r = await im.archiveTask(resolved.id);
+    if (r.ok) emitTaskArchived(resolved.id, "archived", ctx.creator ?? "system");
     return ok(r.message);
   }
 
@@ -758,6 +779,7 @@ export async function executeTaskCommand(
       return ok(`任务不在归档区，当前位置：${loc ?? "未知"}`);
     }
     const r = await im.unarchiveTask(resolved.id);
+    if (r.ok) emitTaskArchived(resolved.id, "unarchived", ctx.creator ?? "system");
     return ok(r.message);
   }
 
@@ -857,7 +879,19 @@ export async function executeTaskCommand(
       error_code: errCode ?? null,
     });
     if ("error" in r) return ok(r.error);
+    const oldStatus = task.frontMatter.status;
+    const oldStepStatus = task.frontMatter.steps.find((s) => s.id === stepId)?.status;
     await im.saveTask(r.task);
+    if (st && oldStepStatus && oldStepStatus !== st) {
+      emitStepUpdated(resolved.id, stepId, oldStepStatus, st, ctx.creator ?? "system");
+    }
+    if (r.task.frontMatter.status === "completed" && oldStatus !== "completed") {
+      const stepsDone = r.task.frontMatter.steps.filter((s) => s.status === "done").length;
+      emitTaskCompleted(resolved.id, ctx.creator ?? "system", stepsDone, r.task.frontMatter.steps.length);
+    }
+    if (r.task.frontMatter.status === "failed" && oldStatus !== "failed") {
+      emitTaskFailed(resolved.id, r.task.frontMatter.last_error, stepId);
+    }
     return ok(
       `已更新步骤 ${stepId},任务状态=${r.task.frontMatter.status},revision=${r.task.frontMatter.revision}`
     );
@@ -883,6 +917,7 @@ export async function executeTaskCommand(
       message,
       sender,
     });
+    emitLogAdded(resolved.id, sender ?? ctx.creator ?? "system", message);
     const rel = logPath.startsWith(root) ? logPath.slice(root.length + 1) : logPath;
     return ok(`已追加日志:${rel}(未 bump revision)`);
   }
@@ -1352,6 +1387,77 @@ export async function executeTaskCommand(
     return ok(`✅ 已克隆任务 ${resolved.id} → ${clonedId}\n标题:${clonedFm.title}\n请使用 /task show ${clonedId} 查看详情`);
   }
 
+  // V1.4.0 Webhook 管理命令
+  if (sub === "webhook") {
+    const action = positional[1]?.toLowerCase();
+    const wh = getWebhookManager(root);
+    await wh.init();
+
+    if (!action || action === "list") {
+      const list = wh.list();
+      if (list.length === 0) return ok("暂无 webhook 配置");
+      const rows = list.map((c) =>
+        `- ${c.id} | ${c.name} | ${c.url} | ${c.enabled ? "启用" : "禁用"} | 事件:[${c.events.join(",") || "all"}]`
+      );
+      return ok(`【Webhook 列表】共 ${list.length} 个\n` + rows.join("\n"));
+    }
+
+    if (action === "add") {
+      const name = positional[2]?.trim();
+      const url = positional[3]?.trim();
+      if (!name || !url) {
+        return ok("用法:/task webhook add <名称> <URL> [--events=task:created,task:completed] [--secret=密钥] [--enabled=true]");
+      }
+      const events = typeof flags.events === "string" ? flags.events.split(",").map((s: string) => s.trim()).filter(Boolean) as any[] : [];
+      const secret = typeof flags.secret === "string" ? flags.secret : undefined;
+      const enabled = flags.enabled !== false;
+      const added = await wh.add({ name, url, events, enabled, secret });
+      return ok(`✅ 已添加 webhook\n- ID: ${added.id}\n- 名称: ${added.name}\n- URL: ${added.url}\n- 事件: ${added.events.length > 0 ? added.events.join(",") : "全部事件"}\n- 状态: ${added.enabled ? "启用" : "禁用"}`);
+    }
+
+    if (action === "remove" || action === "rm") {
+      const whId = positional[2]?.trim();
+      if (!whId) return ok("用法:/task webhook remove <webhookID>");
+      const removed = await wh.remove(whId);
+      return ok(removed ? `✅ 已删除 webhook ${whId}` : `⚠️  未找到 webhook ${whId}`);
+    }
+
+    if (action === "update") {
+      const whId = positional[2]?.trim();
+      if (!whId) return ok("用法:/task webhook update <webhookID> [--name=] [--url=] [--events=] [--secret=] [--enabled=true|false]");
+      const patch: any = {};
+      if (typeof flags.name === "string") patch.name = flags.name;
+      if (typeof flags.url === "string") patch.url = flags.url;
+      if (typeof flags.events === "string") patch.events = flags.events.split(",").map((s: string) => s.trim()).filter(Boolean);
+      if (typeof flags.secret === "string") patch.secret = flags.secret;
+      if (flags.enabled === true || flags.enabled === false) patch.enabled = flags.enabled;
+      const updated = await wh.update(whId, patch);
+      return ok(updated ? `✅ 已更新 webhook ${whId}` : `⚠️  未找到 webhook ${whId}`);
+    }
+
+    if (action === "test") {
+      const whId = positional[2]?.trim();
+      if (!whId) return ok("用法:/task webhook test <webhookID>");
+      const cfg = wh.get(whId);
+      if (!cfg) return ok(`⚠️  未找到 webhook ${whId}`);
+      // 构造一个测试事件直接发送
+      const { createTaskEvent } = await import("../modules/events.js");
+      const testEvent = createTaskEvent("task:created", "test-task-0000", {
+        title: "Webhook 测试事件",
+        creator: ctx.creator ?? "system",
+        priority: "medium",
+        status: "pending",
+        assignees: [],
+        deadline: null,
+        description: "这是一条用于测试 webhook 连通性的事件",
+      });
+      await wh.dispatch(testEvent);
+      return ok(`✅ 已发送测试事件到 webhook ${whId} (${cfg.url})`);
+    }
+
+    return ok("Webhook 命令:\n/task webhook list 查看所有 webhook\n/task webhook add <名称> <URL> [--events=...] [--secret=...]\n/task webhook remove <webhookID>\n/task webhook update <webhookID> [--url=] [--enabled=false]\n/task webhook test <webhookID> 发送测试事件");
+  }
+
   return ok(`未知子命令:${sub}\n${helpText()}`);
 }
 
@@ -1363,7 +1469,7 @@ function formatFileSize(bytes: number): string {
 }
 
 function helpText(): string {
-  return `全局任务系统 V1.3.0
+  return `全局任务系统 V1.4.0
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
 /task pause | resume | cancel | retry | approve | archive | unarchive | update | step | log | logs | alerts | next | export
 /task clone <任务ID|前缀> [新标题] 克隆任务（复制步骤结构）
@@ -1376,6 +1482,7 @@ function helpText(): string {
 /task backup (create|restore) 全量备份与恢复
 /task readme sync <任务ID|all> 同步任务 README 自动生成区域与全局任务总览
 /task todo sync <任务ID|all> [--direction=from-steps|to-steps] 同步待办列表与 steps 状态
+/task webhook (list|add|remove|update|test) Webhook 管理与测试，支持事件订阅与签名验证
 状态与索引:pause/resume/retry/cancel/approve/archive;update 支持 --revision 乐观锁;step 更新 YAML 步骤;log 写入 task-logs/(不 bump revision)
 approve:仅 completed 任务可验收; snapshot:手动快照,自动保留策略(20份/50MB); clean:默认清理30天前归档
 logs:只读 tail 日志 [--tail=] [--date=] [--sender=];show 含步骤进度与负责人

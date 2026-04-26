@@ -200,7 +200,36 @@
 /task backup restore <备份路径> [--overwrite]
 ```
 
-#### 14. 增强功能
+#### 14. Webhook 与通知（V1.4.0）
+```bash
+# 查看已配置的 webhook
+/task webhook list
+
+# 添加 webhook
+/task webhook add <名称> <URL> [--events=task:created,task:completed] [--secret=密钥]
+# 示例：订阅所有任务完成事件
+/task webhook add 我的通知 http://example.com/webhook --events=task:completed --secret=mysecret
+
+# 删除 webhook
+/task webhook remove <webhookID>
+
+# 更新 webhook
+/task webhook update <webhookID> [--url=新地址] [--enabled=false]
+
+# 发送测试事件
+/task webhook test <webhookID>
+```
+Webhook 特性：
+- 支持按事件类型过滤，空事件列表表示监听全部事件
+- 请求头带 `X-Task-Signature`（HMAC-SHA256 签名，需配置 secret）
+- 失败时自动指数退避重试（最多3次）
+- 投递记录保存到 `webhook-deliveries.jsonl`
+
+通知适配器配置（`notifiers.json`）：
+- 支持飞书自定义机器人 Webhook 发送交互式卡片消息
+- 可配置事件黑名单过滤不需要的通知
+
+#### 15. 增强功能
 ```bash
 # 同步任务 README
 /task readme sync <任务ID|all> [--dry-run]

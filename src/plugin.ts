@@ -8,6 +8,9 @@ import {
 } from "./plugin-config.js";
 import { resolveWorkspaceRoot } from "./config.js";
 import { LockWatchdog } from "./modules/lock-watchdog.js";
+import { taskEventBus } from "./modules/events.js";
+import { getWebhookManager } from "./modules/webhook.js";
+import { getNotifierDispatcher } from "./modules/notifiers/index.js";
 
 /** OpenClaw 宿主可传入的上下文（字段名以实际宿主为准，此处兼容常见命名） */
 export interface OpenClawPluginHostContext {
@@ -127,6 +130,25 @@ const TASK_COMMAND_DESCRIPTION =
 export function register(api: OpenClawPluginApiLike): void {
   // 启动锁看门狗
   LockWatchdog.start().catch((e: Error) => console.error('启动 LockWatchdog 失败:', e));
+  
+  // 初始化 V1.4.0 事件、Webhook 与通知系统（懒加载，失败不影响主流程）
+  const initIntegrations = async () => {
+    try {
+      const wh = getWebhookManager();
+      await wh.init();
+      taskEventBus.onAny((event) => wh.dispatch(event));
+    } catch (e: any) {
+      console.error('[GTS] Webhook 初始化失败:', e?.message ?? e);
+    }
+    try {
+      const nd = getNotifierDispatcher();
+      await nd.init();
+      taskEventBus.onAny((event) => nd.dispatch(event));
+    } catch (e: any) {
+      console.error('[GTS] 通知适配器初始化失败:', e?.message ?? e);
+    }
+  };
+  initIntegrations().catch(() => {});
   
   api.registerCommand({
     name: "task",

@@ -128,7 +128,28 @@
    - 不可编辑、删除、归档、分配任务
 5. **测试覆盖**：新增15个测试，全部69个测试通过，通过率100%
 
+### ✅ V1.4.0 通知与第三方集成基础（已完成）
+1. **事件系统** (`src/modules/events.ts`)：
+   - 发布订阅模式的事件总线，支持类型化事件和通配监听器
+   - 覆盖任务全生命周期事件：created、status_changed、completed、failed、approved、archived、unarchived、deleted、step_updated、log_added 等
+   - 便捷 emit 助手函数，在 task-commands.ts 关键操作点自动触发
+2. **Webhook 模块** (`src/modules/webhook.ts`)：
+   - Webhook 配置持久化（增删改查）
+   - 事件匹配过滤（按事件类型或全部事件）
+   - HTTP POST 发送，带 `X-Task-Signature` HMAC-SHA256 签名验证
+   - 指数退避重试机制（默认最多3次）
+   - 投递日志追加到 `webhook-deliveries.jsonl`
+   - CLI 管理命令：`/task webhook list/add/remove/update/test`
+3. **通知适配器框架** (`src/modules/notifiers/`)：
+   - 统一 `NotifierAdapter` 接口，支持热插拔适配器
+   - `eventToNotifyMessage` 自动将事件转换为结构化通知消息
+   - 飞书适配器实现：支持自定义机器人 Webhook，发送交互式卡片消息，支持签名验证和 @ 提及
+   - 全局通知调度器：支持启用/禁用、事件黑名单、配置热重载
+4. **命令集成**：
+   - 在 `plugin.ts` 启动时自动初始化 Webhook 与通知系统
+   - 所有关键命令（new/pause/resume/cancel/retry/approve/archive/unarchive/delete/step/log）自动触发对应事件
+5. **测试覆盖**：新增24个测试，全部93个测试通过，通过率100%
+
 ### 后续优化计划
-1. V1.4.0：通知与第三方集成基础（webhook、事件钩子、飞书/邮件/企微）
-2. V1.5.0：可视化任务看板和数据分析功能
-3. V1.6.0：支持更大规模的任务管理（10000+任务），分布式索引
+1. V1.5.0：可视化任务看板和数据分析功能
+2. V1.6.0：支持更大规模的任务管理（10000+任务），分布式索引

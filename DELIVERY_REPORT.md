@@ -91,6 +91,19 @@
 - 更新 README.md、DEVELOPMENT_PROGRESS.md、DELIVERY_REPORT.md 文档
 - 全部69个测试通过，构建成功
 
-**验收结论**: 项目已完成所有开发任务，达到验收标准，可以正式上线使用。
+**2026-04-27 V1.4.0 更新**:
+- 新增事件系统 `src/modules/events.ts`，支持发布订阅模式与全生命周期事件
+- 新增 Webhook 模块 `src/modules/webhook.ts`，支持配置管理、签名验证、重试机制
+- 新增通知适配器框架 `src/modules/notifiers/`，含基础接口、飞书适配器、全局调度器
+- 在 `task-commands.ts` 中新增 `/task webhook` 管理命令（list/add/remove/update/test）
+- 在 `plugin.ts` 启动时自动初始化事件、Webhook 与通知系统
+- 所有关键任务操作自动触发对应事件，事件自动分发到匹配的 Webhook 和通知适配器
+- 新增 `tests/events-webhook-notify.test.ts`，24个测试全部通过
+- 更新 `package.json` 版本号至 1.4.0
+- 更新 `helpText` 版本号为 V1.4.0
+- 更新 DEVELOPMENT_PROGRESS.md、DELIVERY_REPORT.md 文档
+- 全部93个测试通过，构建成功
+
+**验收结论**: 项目已完成所有开发任务（含V1.4.0通知与第三方集成基础），达到验收标准，可以正式上线使用。
 交付人：主Agent Gangang
-交付时间：2026-04-27 05:40
+交付时间：2026-04-27 06:51

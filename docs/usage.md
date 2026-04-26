@@ -62,6 +62,9 @@
 # 重试失败任务
 /task retry <任务ID> [stepId]
 
+# 验收任务（仅 completed 状态可验收）
+/task approve <任务ID> [--by=验收人]
+
 # 归档任务
 /task archive <任务ID>
 
@@ -173,6 +176,23 @@
 # 恢复异常任务
 /task recover <任务ID>
 
+# 创建任务快照
+/task snapshot <任务ID> [--reason=里程碑说明]
+
+# 查看任务快照列表
+/task snapshot list <任务ID>
+
+# 清理归档任务与孤儿数据
+/task clean [--days=30] [--dry-run] [--include-snapshots] [--include-logs]
+```
+清理命令说明：
+- `--days=N`：清理N天前的归档任务（默认30天）
+- `--dry-run`：预览模式，不实际删除
+- `--include-snapshots`：同时清理任务已不存在的孤儿快照
+- `--include-logs`：同时清理旧日志文件
+- 默认不删除 active/ 目录下的活跃任务
+
+```bash
 # 创建全量备份
 /task backup create [--keep=7]
 

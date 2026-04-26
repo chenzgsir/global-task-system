@@ -21,7 +21,7 @@ export interface PermissionCheckResult {
  * @param action 要执行的操作
  */
 export function checkTaskPermission(
-  task: Pick<TaskFrontMatter, "visibility" | "creator" | "assignees">,
+  task: Pick<TaskFrontMatter, "visibility" | "creator" | "assignees" | "read_only_assignees">,
   userId: string | undefined,
   action: PermissionAction
 ): PermissionCheckResult {
@@ -56,14 +56,23 @@ export function checkTaskPermission(
     }
   }
 
+  // 只读分配人：仅可查看任务详情和日志，不可修改
+  const isReadOnly = task.read_only_assignees?.includes(userId) ?? false;
+  if (isReadOnly) {
+    if (action === "view" || action === "add_attachment") {
+      return { allowed: true };
+    }
+    return { allowed: false, reason: "只读用户无编辑/删除/归档/分配权限" };
+  }
+
   // 公开任务所有人可查看
   if (action === "view" && task.visibility === "public") {
     return { allowed: true };
   }
 
-  // 私有任务只有创建者和负责人可访问
+  // 私有任务只有创建者、负责人和只读分配人可访问
   if (task.visibility === "private") {
-    return { allowed: false, reason: "私有任务仅创建者和负责人可访问" };
+    return { allowed: false, reason: "私有任务仅创建者、负责人和只读用户可访问" };
   }
 
   return { allowed: false, reason: "无操作权限" };

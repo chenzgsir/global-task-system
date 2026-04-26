@@ -57,6 +57,8 @@ import { createFullBackup, restoreFromBackup } from "../modules/backup.js";
 import { checkTaskPermission, type PermissionAction } from "../modules/permissions.js";
 import { computeTaskStats, formatStatsMarkdown } from "../modules/stats.js";
 import { searchTasks, formatSearchResults } from "../modules/search.js";
+import { createTaskSnapshot, listTaskSnapshots } from "../modules/snapshot.js";
+import { cleanArchivedTasks } from "../modules/cleanup.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -708,6 +710,27 @@ export async function executeTaskCommand(
     return ok(`已重试:任务 ${resolved.id} → in_progress`);
   }
 
+  if (sub === "approve") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法:/task approve <任务ID|前缀> [--by=验收人]");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
+    // 仅 completed 状态的任务可验收
+    if (task.frontMatter.status !== "completed") {
+      return ok(`仅 completed 状态的任务可验收,当前状态为 ${task.frontMatter.status}`);
+    }
+    const by = typeof flags.by === "string" ? flags.by : ctx.creator;
+    const next = task.bumpRevision({
+      acceptance_status: "accepted",
+      accepted_by: by ?? "user:default",
+      accepted_at: nowUtcIso(),
+    });
+    await im.saveTask(next);
+    return ok(`✅ 任务 ${resolved.id} 已验收通过(验收人:${by ?? "user:default"})`);
+  }
+
   if (sub === "archive") {
     const id = positional[1]?.trim();
     if (!id) return ok("用法:/task archive <任务ID|前缀>");
@@ -1143,6 +1166,52 @@ export async function executeTaskCommand(
     return ok(r.message);
   }
 
+  if (sub === "snapshot") {
+    const id = positional[1]?.trim();
+    if (!id) {
+      return ok("用法:/task snapshot <任务ID|前缀> [--reason=说明]\n/task snapshot list <任务ID|前缀> 查看快照列表");
+    }
+    const action = id.toLowerCase();
+    if (action === "list") {
+      const targetId = positional[2]?.trim();
+      if (!targetId) return ok("用法:/task snapshot list <任务ID|前缀>");
+      const resolved = await resolveTaskId(im, targetId);
+      if ("error" in resolved) return ok(resolved.error);
+      const listResult = await listTaskSnapshots(root, resolved.id);
+      if (listResult.snapshots.length === 0) {
+        return ok(`任务 ${resolved.id} 暂无快照`);
+      }
+      const rows = listResult.snapshots.map((s) =>
+        `- ${s.timestamp} | ${s.reason} | ${formatFileSize(s.size)}`
+      );
+      return ok(`【任务 ${resolved.id} 快照列表】共 ${listResult.snapshots.length} 个\n` + rows.join("\n"));
+    }
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
+    const reason = typeof flags.reason === "string" ? flags.reason : "manual";
+    const result = await createTaskSnapshot(root, resolved.id, task.frontMatter, {
+      reason,
+      sourceFile: `tasks/active/${resolved.id}.md`,
+    });
+    return ok(result.message);
+  }
+
+  if (sub === "clean") {
+    const days = typeof flags.days === "string" ? parseInt(flags.days, 10) : 30;
+    const dryRun = flags["dry-run"] === true;
+    const includeSnapshots = flags["include-snapshots"] === true;
+    const includeLogs = flags["include-logs"] === true;
+    const r = await cleanArchivedTasks(root, {
+      days,
+      dryRun,
+      includeSnapshots,
+      includeLogs,
+    });
+    return ok(r.message);
+  }
+
   if (sub === "backup") {
     const action = positional[1]?.toLowerCase();
     if (action === "create" || !action) {
@@ -1294,22 +1363,25 @@ function formatFileSize(bytes: number): string {
 }
 
 function helpText(): string {
-  return `全局任务系统 V1.2.2
+  return `全局任务系统 V1.3.0
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
-/task pause | resume | cancel | retry | archive | unarchive | update | step | log | logs | alerts | next | export
+/task pause | resume | cancel | retry | approve | archive | unarchive | update | step | log | logs | alerts | next | export
 /task clone <任务ID|前缀> [新标题] 克隆任务（复制步骤结构）
 /task stats [--archive] 任务统计报表
 /task search <关键词> [--status=xxx] [--priority=xxx] [--assignee=xxx] [--archive] 全文搜索任务（支持拼音）
+/task snapshot <任务ID> [--reason=说明] | snapshot list <任务ID> 任务快照管理
+/task clean [--days=30] [--dry-run] [--include-snapshots] [--include-logs] 清理归档任务与孤儿数据
 /task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）
 /task health | recover 系统健康检查与异常任务恢复
 /task backup (create|restore) 全量备份与恢复
 /task readme sync <任务ID|all> 同步任务 README 自动生成区域与全局任务总览
 /task todo sync <任务ID|all> [--direction=from-steps|to-steps] 同步待办列表与 steps 状态
-状态与索引:pause/resume/retry/cancel/archive;update 支持 --revision 乐观锁;step 更新 YAML 步骤;log 写入 task-logs/(不 bump revision)
+状态与索引:pause/resume/retry/cancel/approve/archive;update 支持 --revision 乐观锁;step 更新 YAML 步骤;log 写入 task-logs/(不 bump revision)
+approve:仅 completed 任务可验收; snapshot:手动快照,自动保留策略(20份/50MB); clean:默认清理30天前归档
 logs:只读 tail 日志 [--tail=] [--date=] [--sender=];show 含步骤进度与负责人
 next:依赖阻塞 + 可调度步骤(互斥组、depends_on);alerts:截止逾期与 failed 扫描
 export:导出任务为 markdown|json|csv 格式
-权限控制:私有任务仅创建者和负责人可见,不同角色权限隔离
+权限控制:私有任务仅创建者/负责人/只读用户可见,不同角色权限隔离
 配置:插件 agentSend;环境 OPENCLAW_BIN、GLOBAL_TASK_AGENT_TIMEOUT_MS、GLOBAL_TASK_SYSTEM_SKIP_AGENT_SEND=1
 宿主契约:global-task-system.requestNewSession(schema ${GLOBAL_TASK_HOST_ACTION_SCHEMA})`;
 }

@@ -40,6 +40,15 @@ npm install @openclaw/global-task-system
 
 # 克隆任务
 /task clone <task-id> "新任务标题"
+
+# 验收任务
+/task approve <task-id> --by=user:reviewer
+
+# 创建快照
+/task snapshot <task-id> --reason="里程碑"
+
+# 清理归档任务
+/task clean --days=30 --dry-run
 ```
 
 更多完整命令请查看 [使用文档](./docs/usage.md)
@@ -51,8 +60,8 @@ npm install @openclaw/global-task-system
 - 增强层：锁看门狗、README同步、待办同步模块
 
 ## ✅ 状态
-- 当前版本：V1.2.2 统计搜索克隆版
-- 测试覆盖率：100%，所有功能测试通过（54个测试）
+- 当前版本：V1.3.0 快照验收清理版
+- 测试覆盖率：100%，所有功能测试通过（69个测试）
 - 性能：支持1000+任务批量创建 < 7s，列表查询 < 5ms，全文搜索 < 100ms
 
 ## 📚 文档

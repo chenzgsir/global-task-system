@@ -168,7 +168,7 @@
 /task attachment delete <任务ID> <附件ID>
 ```
 
-#### 11. 系统管理
+#### 14. 系统管理
 ```bash
 # 系统健康检查（扫描异常任务）
 /task health
@@ -200,7 +200,7 @@
 /task backup restore <备份路径> [--overwrite]
 ```
 
-#### 14. Webhook 与通知（V1.4.0）
+#### 15. Webhook 与通知（V1.4.0）
 ```bash
 # 查看已配置的 webhook
 /task webhook list
@@ -229,7 +229,7 @@ Webhook 特性：
 - 支持飞书自定义机器人 Webhook 发送交互式卡片消息
 - 可配置事件黑名单过滤不需要的通知
 
-#### 15. 可视化看板与数据分析（V1.5.0）
+#### 16. 可视化看板与数据分析（V1.5.0）
 ```bash
 # 生成 HTML 任务看板
 /task board [--group-by=status|assignee|priority|tag] [--output=path]
@@ -257,7 +257,7 @@ Webhook 特性：
 - 统计维度：总体概览、状态分布、优先级分布、每日趋势、负责人效能、热门标签
 - 默认输出到 `tasks/report-<period>.md` 或 `tasks/report-<period>.html`
 
-#### 16. 增强功能
+#### 17. 增强功能
 ```bash
 # 同步任务 README
 /task readme sync <任务ID|all> [--dry-run]
@@ -266,7 +266,7 @@ Webhook 特性：
 /task todo sync <任务ID|all> [--direction=from-steps|to-steps] [--dry-run]
 ```
 
-#### 15. 其他命令
+#### 18. 其他命令
 ```bash
 # 查看任务告警（逾期、失败任务）
 /task alerts

@@ -180,7 +180,7 @@ export const activate = register;
 
 const globalTaskSystemPlugin = {
   id: "global-task-system",
-  version: "0.2.0",
+  version: "1.5.0",
   activate,
   register,
   handleSlashCommand,

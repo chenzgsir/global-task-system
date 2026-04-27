@@ -24,9 +24,15 @@
         "additionalProperties": false,
         "description": "默认路由（三选一），可被宿主 handler ctx 覆盖",
         "properties": {
-          "sessionId": { "type": "string" },
-          "to": { "type": "string" },
-          "agent": { "type": "string" }
+          "sessionId": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          }
         }
       }
     }
@@ -35,7 +41,7 @@
   "commands": [
     {
       "prefix": "/task",
-      "summary": "全局任务：new/list/show/edit、生命周期、step/log/logs、alerts/next、归档与索引"
+      "summary": "全局任务：CRUD/生命周期/step/log/assign/archive/unarchive/stats/search/clone/approve/snapshot/clean/unlock/board/report/webhook/attachment/readme/todo/backup/recover/health/rebuild-index/alerts/next"
     }
   ]
 }

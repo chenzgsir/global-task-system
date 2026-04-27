@@ -51,6 +51,9 @@ npm install @openclaw/global-task-system
 # 清理归档任务
 /task clean --days=30 --dry-run
 
+# 解锁死锁步骤
+/task unlock <task-id> s1 --force
+
 # Webhook 管理（V1.4.0）
 /task webhook add 我的通知 http://example.com/webhook --events=task:completed --secret=mysecret
 /task webhook list
@@ -66,8 +69,8 @@ npm install @openclaw/global-task-system
 - 增强层：锁看门狗、README同步、待办同步模块
 
 ## ✅ 状态
-- 当前版本：V1.4.0 通知与第三方集成基础版
-- 测试覆盖率：100%，所有功能测试通过（93个测试）
+- 当前版本：V1.4.1 锁管理与自动快照完善版
+- 测试覆盖率：100%，所有功能测试通过（98个测试）
 - 性能：支持1000+任务批量创建 < 7s，列表查询 < 5ms，全文搜索 < 100ms
 
 ## 📚 文档

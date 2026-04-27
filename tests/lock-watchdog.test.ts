@@ -3,6 +3,9 @@ import fs from 'fs/promises'
 import path from 'path'
 import { LockWatchdog } from '../src/modules/lock-watchdog.js'
 import { resolveWorkspaceRoot } from '../src/config.js'
+import { executeTaskCommand } from '../src/commands/task-commands.js'
+import { IndexManager } from '../src/storage/index-manager.js'
+import { Task } from '../src/storage/task.js'
 
 // 设置测试用临时工作区
 process.env.OPENCLAW_WORKSPACE = path.resolve(__dirname, '../tmp-test-workspace')
@@ -170,22 +173,153 @@ describe('LockWatchdog', () => {
 
   it('should start and stop watchdog correctly', async () => {
     const scanSpy = vi.spyOn(LockWatchdog, 'scanAndCleanExpiredLocks')
-    
+
     // 启动watchdog，间隔1秒
     await LockWatchdog.start(1000)
     expect(scanSpy).toHaveBeenCalledTimes(1) // 启动时立即扫描一次
-    
+
     // 等待2秒，应该再扫描两次
     vi.advanceTimersByTime(2000)
     expect(scanSpy).toHaveBeenCalledTimes(3)
-    
+
     // 停止watchdog
     LockWatchdog.stop()
-    
+
     // 再等待2秒，不应该再扫描
     vi.advanceTimersByTime(2000)
     expect(scanSpy).toHaveBeenCalledTimes(3)
-    
+
     scanSpy.mockRestore()
+  })
+})
+
+describe('/task unlock command', () => {
+  const tmpDir = path.resolve(__dirname, '../tmp-test-workspace')
+  const activeDir = path.join(tmpDir, 'tasks', 'active')
+
+  beforeEach(async () => {
+    await fs.rm(activeDir, { recursive: true, force: true })
+    await fs.mkdir(activeDir, { recursive: true })
+    // 初始化索引
+    const indexPath = path.join(tmpDir, 'tasks', 'active_index.json')
+    await fs.mkdir(path.join(tmpDir, 'tasks'), { recursive: true })
+    await fs.writeFile(indexPath, JSON.stringify({ version: "1.0", task_count: 0, last_updated: "2026-04-01T00:00:00Z", tasks: [] }))
+  })
+
+  afterEach(() => {
+    vi.clearAllTimers()
+  })
+
+  it('should unlock expired step lock without --force', async () => {
+    const ctx = { workspaceRoot: tmpDir, creator: 'user:tester' }
+    const im = new IndexManager(tmpDir)
+    const task = Task.createNew({ taskId: 'unlock-test-1', title: 'Unlock Test', creator: 'user:tester' })
+    await im.saveTask(task)
+
+    // 创建一个过期的锁
+    const lockPath = path.join(activeDir, 'unlock-test-1.step-s1.lock')
+    const expiredLock = {
+      holder_agent_id: 'agent:test',
+      lease_until: new Date(Date.now() - 10000).toISOString(),
+      heartbeat_sec: 60,
+      issued_at: new Date(Date.now() - 70000).toISOString()
+    }
+    await fs.writeFile(lockPath, JSON.stringify(expiredLock), 'utf-8')
+
+    const result = await executeTaskCommand('/task unlock unlock-test-1 s1', ctx)
+    expect(result.text).toContain('已解锁')
+    expect(result.text).toContain('1 个锁文件')
+
+    const exists = await fs.access(lockPath).then(() => true).catch(() => false)
+    expect(exists).toBe(false)
+  })
+
+  it('should reject unlocking non-expired lock without --force', async () => {
+    const ctx = { workspaceRoot: tmpDir, creator: 'user:tester' }
+    const im = new IndexManager(tmpDir)
+    const task = Task.createNew({ taskId: 'unlock-test-2', title: 'Unlock Test 2', creator: 'user:tester' })
+    await im.saveTask(task)
+
+    // 创建一个未过期的锁
+    const lockPath = path.join(activeDir, 'unlock-test-2.step-s1.lock')
+    const validLock = {
+      holder_agent_id: 'agent:test',
+      lease_until: new Date(Date.now() + 60000).toISOString(),
+      heartbeat_sec: 60,
+      issued_at: new Date().toISOString()
+    }
+    await fs.writeFile(lockPath, JSON.stringify(validLock), 'utf-8')
+
+    const result = await executeTaskCommand('/task unlock unlock-test-2 s1', ctx)
+    expect(result.text).toContain('未过期')
+    expect(result.text).toContain('--force')
+
+    const exists = await fs.access(lockPath).then(() => true).catch(() => false)
+    expect(exists).toBe(true)
+  })
+
+  it('should force unlock non-expired lock with --force', async () => {
+    const ctx = { workspaceRoot: tmpDir, creator: 'user:tester' }
+    const im = new IndexManager(tmpDir)
+    const task = Task.createNew({ taskId: 'unlock-test-3', title: 'Unlock Test 3', creator: 'user:tester' })
+    await im.saveTask(task)
+
+    // 创建一个未过期的锁
+    const lockPath = path.join(activeDir, 'unlock-test-3.step-s1.lock')
+    const validLock = {
+      holder_agent_id: 'agent:test',
+      lease_until: new Date(Date.now() + 60000).toISOString(),
+      heartbeat_sec: 60,
+      issued_at: new Date().toISOString()
+    }
+    await fs.writeFile(lockPath, JSON.stringify(validLock), 'utf-8')
+
+    const result = await executeTaskCommand('/task unlock unlock-test-3 s1 --force', ctx)
+    expect(result.text).toContain('已解锁')
+    expect(result.text).toContain('强制模式')
+
+    const exists = await fs.access(lockPath).then(() => true).catch(() => false)
+    expect(exists).toBe(false)
+  })
+
+  it('should unlock all expired locks for a task', async () => {
+    const ctx = { workspaceRoot: tmpDir, creator: 'user:tester' }
+    const im = new IndexManager(tmpDir)
+    const task = Task.createNew({ taskId: 'unlock-test-4', title: 'Unlock Test 4', creator: 'user:tester' })
+    await im.saveTask(task)
+
+    // 创建两个过期锁和一个有效锁
+    const lock1 = path.join(activeDir, 'unlock-test-4.step-s1.lock')
+    const lock2 = path.join(activeDir, 'unlock-test-4.step-s2.lock')
+    const lock3 = path.join(activeDir, 'unlock-test-4.step-s3.lock')
+
+    await fs.writeFile(lock1, JSON.stringify({ holder_agent_id: 'a', lease_until: new Date(Date.now() - 10000).toISOString(), heartbeat_sec: 60, issued_at: new Date(Date.now() - 70000).toISOString() }), 'utf-8')
+    await fs.writeFile(lock2, JSON.stringify({ holder_agent_id: 'a', lease_until: new Date(Date.now() - 5000).toISOString(), heartbeat_sec: 60, issued_at: new Date(Date.now() - 65000).toISOString() }), 'utf-8')
+    await fs.writeFile(lock3, JSON.stringify({ holder_agent_id: 'a', lease_until: new Date(Date.now() + 60000).toISOString(), heartbeat_sec: 60, issued_at: new Date().toISOString() }), 'utf-8')
+
+    const result = await executeTaskCommand('/task unlock unlock-test-4', ctx)
+    expect(result.text).toContain('已解锁')
+    expect(result.text).toContain('2 个锁文件')
+    expect(result.text).toContain('跳过 1 个未过期锁')
+
+    expect(await fs.access(lock1).then(() => true).catch(() => false)).toBe(false)
+    expect(await fs.access(lock2).then(() => true).catch(() => false)).toBe(false)
+    expect(await fs.access(lock3).then(() => true).catch(() => false)).toBe(true)
+  })
+
+  it('should deny unlock for non-editors', async () => {
+    const ctx = { workspaceRoot: tmpDir, creator: 'user:intruder' }
+    const im = new IndexManager(tmpDir)
+    const task = Task.createNew({ taskId: 'unlock-test-5', title: 'Unlock Test 5', creator: 'user:owner' })
+    await im.saveTask(task)
+
+    const lockPath = path.join(activeDir, 'unlock-test-5.step-s1.lock')
+    await fs.writeFile(lockPath, JSON.stringify({ holder_agent_id: 'a', lease_until: new Date(Date.now() - 10000).toISOString(), heartbeat_sec: 60, issued_at: new Date(Date.now() - 70000).toISOString() }), 'utf-8')
+
+    const result = await executeTaskCommand('/task unlock unlock-test-5 s1', ctx)
+    expect(result.text).toContain('权限不足')
+
+    const exists = await fs.access(lockPath).then(() => true).catch(() => false)
+    expect(exists).toBe(true)
   })
 })

@@ -72,6 +72,7 @@ import {
 } from "../modules/events.js";
 import { getWebhookManager } from "../modules/webhook.js";
 import { getNotifierDispatcher } from "../modules/notifiers/index.js";
+import { LockWatchdog } from "../modules/lock-watchdog.js";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -1387,6 +1388,88 @@ export async function executeTaskCommand(
     return ok(`✅ 已克隆任务 ${resolved.id} → ${clonedId}\n标题:${clonedFm.title}\n请使用 /task show ${clonedId} 查看详情`);
   }
 
+  if (sub === "unlock") {
+    const id = positional[1]?.trim();
+    if (!id) return ok("用法:/task unlock <任务ID|前缀> [stepId] [--force]");
+    const resolved = await resolveTaskId(im, id);
+    if ("error" in resolved) return ok(resolved.error);
+    const task = await im.readTask(resolved.id);
+    if (!task) return ok(`未找到任务:${resolved.id}`);
+    const stepId = positional[2]?.trim();
+    const force = flags.force === true;
+    const rootDir = resolveWorkspaceRoot(ctx.workspaceRoot);
+    const activeDir = path.join(rootDir, "tasks", "active");
+
+    // 权限检查：仅创建者、负责人或管理员可解锁
+    const perm = checkTaskPermission(task.frontMatter, ctx.creator, "edit");
+    if (!perm.allowed) {
+      return ok(`权限不足:${perm.reason}（仅创建者、负责人或管理员可解锁）`);
+    }
+
+    let unlocked = 0;
+    let skipped = 0;
+    const locksToDelete: string[] = [];
+
+    if (stepId) {
+      // 解锁指定步骤
+      const lockPath = path.join(activeDir, `${resolved.id}.step-${stepId}.lock`);
+      try {
+        await fs.access(lockPath);
+        if (!force) {
+          // 检查是否过期
+          const content = await fs.readFile(lockPath, "utf-8");
+          const lock = JSON.parse(content);
+          if (new Date(lock.lease_until) > new Date(nowUtcIso())) {
+            return ok(`步骤锁未过期（lease_until=${lock.lease_until}），如需强制解锁请使用 --force`);
+          }
+        }
+        locksToDelete.push(lockPath);
+      } catch {
+        return ok(`未找到步骤 ${stepId} 的锁文件`);
+      }
+    } else {
+      // 解锁任务所有步骤锁
+      try {
+        const files = await fs.readdir(activeDir);
+        const taskLocks = files.filter(f => f.startsWith(`${resolved.id}.step-`) && f.endsWith(".lock"));
+        for (const lockFile of taskLocks) {
+          const lockPath = path.join(activeDir, lockFile);
+          if (!force) {
+            try {
+              const content = await fs.readFile(lockPath, "utf-8");
+              const lock = JSON.parse(content);
+              if (new Date(lock.lease_until) > new Date(nowUtcIso())) {
+                skipped++;
+                continue;
+              }
+            } catch {
+              // 损坏的锁文件直接删除
+            }
+          }
+          locksToDelete.push(lockPath);
+        }
+      } catch {
+        // 目录不存在则无锁
+      }
+    }
+
+    for (const lockPath of locksToDelete) {
+      try {
+        await fs.unlink(lockPath);
+        unlocked++;
+      } catch {
+        // 忽略删除失败
+      }
+    }
+
+    const stepMsg = stepId ? `步骤 ${stepId}` : "所有步骤";
+    const forceMsg = force ? "（强制模式）" : "";
+    if (unlocked === 0 && skipped > 0) {
+      return ok(`未解锁任何锁：${skipped} 个锁未过期，如需强制解锁请使用 --force`);
+    }
+    return ok(`✅ 已解锁 ${stepMsg} 的 ${unlocked} 个锁文件${forceMsg}${skipped > 0 ? `，跳过 ${skipped} 个未过期锁` : ""}`);
+  }
+
   // V1.4.0 Webhook 管理命令
   if (sub === "webhook") {
     const action = positional[1]?.toLowerCase();
@@ -1469,7 +1552,7 @@ function formatFileSize(bytes: number): string {
 }
 
 function helpText(): string {
-  return `全局任务系统 V1.4.0
+  return `全局任务系统 V1.4.1
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
 /task pause | resume | cancel | retry | approve | archive | unarchive | update | step | log | logs | alerts | next | export
 /task clone <任务ID|前缀> [新标题] 克隆任务（复制步骤结构）
@@ -1477,6 +1560,7 @@ function helpText(): string {
 /task search <关键词> [--status=xxx] [--priority=xxx] [--assignee=xxx] [--archive] 全文搜索任务（支持拼音）
 /task snapshot <任务ID> [--reason=说明] | snapshot list <任务ID> 任务快照管理
 /task clean [--days=30] [--dry-run] [--include-snapshots] [--include-logs] 清理归档任务与孤儿数据
+/task unlock <任务ID> [stepId] [--force] 强制删除步骤锁（死锁介入，需编辑权限）
 /task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）
 /task health | recover 系统健康检查与异常任务恢复
 /task backup (create|restore) 全量备份与恢复

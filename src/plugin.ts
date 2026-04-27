@@ -8,6 +8,7 @@ import {
 } from "./plugin-config.js";
 import { resolveWorkspaceRoot } from "./config.js";
 import { LockWatchdog } from "./modules/lock-watchdog.js";
+import { AutoSnapshotManager } from "./modules/snapshot.js";
 import { taskEventBus } from "./modules/events.js";
 import { getWebhookManager } from "./modules/webhook.js";
 import { getNotifierDispatcher } from "./modules/notifiers/index.js";
@@ -130,7 +131,15 @@ const TASK_COMMAND_DESCRIPTION =
 export function register(api: OpenClawPluginApiLike): void {
   // 启动锁看门狗
   LockWatchdog.start().catch((e: Error) => console.error('启动 LockWatchdog 失败:', e));
-  
+
+  // 启动自动快照管理器（每5分钟为 in_progress/failed 任务自动快照）
+  const autoSnapshotMgr = new AutoSnapshotManager(resolveWorkspaceRoot(), 5 * 60 * 1000);
+  autoSnapshotMgr.start((taskId, result) => {
+    if (result.ok) {
+      console.log(`[GTS] 自动快照已创建: ${taskId}`);
+    }
+  });
+
   // 初始化 V1.4.0 事件、Webhook 与通知系统（懒加载，失败不影响主流程）
   const initIntegrations = async () => {
     try {

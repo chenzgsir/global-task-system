@@ -59,6 +59,8 @@ import { computeTaskStats, formatStatsMarkdown } from "../modules/stats.js";
 import { searchTasks, formatSearchResults } from "../modules/search.js";
 import { createTaskSnapshot, listTaskSnapshots } from "../modules/snapshot.js";
 import { cleanArchivedTasks } from "../modules/cleanup.js";
+import { generateTaskBoard, type BoardGroupBy } from "../modules/task-board.js";
+import { generateTaskReport, type ReportPeriod, type ReportFormat } from "../modules/task-report.js";
 import {
   emitTaskCreated,
   emitTaskStatusChanged,
@@ -1541,6 +1543,32 @@ export async function executeTaskCommand(
     return ok("Webhook 命令:\n/task webhook list 查看所有 webhook\n/task webhook add <名称> <URL> [--events=...] [--secret=...]\n/task webhook remove <webhookID>\n/task webhook update <webhookID> [--url=] [--enabled=false]\n/task webhook test <webhookID> 发送测试事件");
   }
 
+  // V1.5.0 看板生成
+  if (sub === "board") {
+    const groupBy = (typeof flags["group-by"] === "string" ? flags["group-by"] : undefined) as BoardGroupBy | undefined;
+    const output = typeof flags.output === "string" ? flags.output : undefined;
+    const result = await generateTaskBoard(im, {
+      groupBy,
+      outputPath: output,
+      title: "任务看板",
+    });
+    return ok(`✅ 看板已生成\n- 路径: ${result.outputPath}\n- 任务数: ${result.taskCount}\n- 分组: ${groupBy ?? "status"}\n请用浏览器打开查看`);
+  }
+
+  // V1.5.0 数据分析报告
+  if (sub === "report") {
+    const period = (typeof flags.period === "string" ? flags.period : undefined) as ReportPeriod | undefined;
+    const format = (typeof flags.format === "string" ? flags.format : undefined) as ReportFormat | undefined;
+    const output = typeof flags.output === "string" ? flags.output : undefined;
+    const result = await generateTaskReport(im, {
+      period,
+      format,
+      outputPath: output,
+      title: `任务数据分析报告 (${period ?? "30d"})`,
+    });
+    return ok(`✅ 报告已生成\n- 路径: ${result.outputPath}\n- 格式: ${format ?? "md"}\n- 统计任务数: ${result.taskCount}\n- 周期: ${period ?? "30d"}`);
+  }
+
   return ok(`未知子命令:${sub}\n${helpText()}`);
 }
 
@@ -1552,7 +1580,7 @@ function formatFileSize(bytes: number): string {
 }
 
 function helpText(): string {
-  return `全局任务系统 V1.4.1
+  return `全局任务系统 V1.5.0
 /task new | show | edit | list [--archive] | quit | delete | rebuild-index [--scope=active|archive|all]
 /task pause | resume | cancel | retry | approve | archive | unarchive | update | step | log | logs | alerts | next | export
 /task clone <任务ID|前缀> [新标题] 克隆任务（复制步骤结构）
@@ -1561,6 +1589,8 @@ function helpText(): string {
 /task snapshot <任务ID> [--reason=说明] | snapshot list <任务ID> 任务快照管理
 /task clean [--days=30] [--dry-run] [--include-snapshots] [--include-logs] 清理归档任务与孤儿数据
 /task unlock <任务ID> [stepId] [--force] 强制删除步骤锁（死锁介入，需编辑权限）
+/task board [--group-by=status|assignee|priority|tag] [--output=path] 生成 HTML 看板
+/task report [--period=7d|30d|90d] [--format=md|html] [--output=path] 生成数据分析报告
 /task attachment (upload|list|download|delete) 任务附件管理（简写 /task att）
 /task health | recover 系统健康检查与异常任务恢复
 /task backup (create|restore) 全量备份与恢复

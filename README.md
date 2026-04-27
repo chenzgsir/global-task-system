@@ -11,6 +11,7 @@ OpenClaw 生态下的分布式多Agent协同任务管理系统
   - 📝 readme-sync：自动生成任务README和全局任务总览
   - ✅ todo-sync：任务步骤与正文待办列表双向同步，全局待办汇总
   - 🔔 事件与通知（V1.4.0）：任务全生命周期事件自动触发，支持 Webhook 推送与飞书等第三方通知适配器
+  - 📊 可视化看板与数据分析（V1.5.0）：支持生成 HTML 看板和多维度数据报告
 
 ## 🚀 快速开始
 ### 安装
@@ -54,6 +55,10 @@ npm install @openclaw/global-task-system
 # 解锁死锁步骤
 /task unlock <task-id> s1 --force
 
+# 可视化看板与数据分析（V1.5.0）
+/task board --group-by=status
+/task report --period=30d --format=html
+
 # Webhook 管理（V1.4.0）
 /task webhook add 我的通知 http://example.com/webhook --events=task:completed --secret=mysecret
 /task webhook list
@@ -69,8 +74,8 @@ npm install @openclaw/global-task-system
 - 增强层：锁看门狗、README同步、待办同步模块
 
 ## ✅ 状态
-- 当前版本：V1.4.1 锁管理与自动快照完善版
-- 测试覆盖率：100%，所有功能测试通过（98个测试）
+- 当前版本：V1.5.0 可视化看板与数据分析版
+- 测试覆盖率：100%，所有功能测试通过（108个测试）
 - 性能：支持1000+任务批量创建 < 7s，列表查询 < 5ms，全文搜索 < 100ms
 
 ## 📚 文档

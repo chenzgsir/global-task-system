@@ -229,7 +229,35 @@ Webhook 特性：
 - 支持飞书自定义机器人 Webhook 发送交互式卡片消息
 - 可配置事件黑名单过滤不需要的通知
 
-#### 15. 增强功能
+#### 15. 可视化看板与数据分析（V1.5.0）
+```bash
+# 生成 HTML 任务看板
+/task board [--group-by=status|assignee|priority|tag] [--output=path]
+# 示例：按优先级分组生成看板
+/task board --group-by=priority
+# 示例：指定输出路径
+/task board --output=~/Desktop/task-board.html
+
+# 生成数据分析报告
+/task report [--period=7d|30d|90d] [--format=md|html] [--output=path]
+# 示例：生成近30天的 HTML 报告
+/task report --period=30d --format=html
+# 示例：生成近7天的 Markdown 报告
+/task report --period=7d --format=md --output=~/Desktop/report.md
+```
+看板特性：
+- 响应式布局，支持桌面端和移动端浏览器
+- 任务卡片展示标题、优先级色标、截止日期、负责人、标签
+- 支持按状态筛选（全部/进行中/待处理/失败/已完成）
+- 默认输出到 `tasks/board.html`
+
+报告特性：
+- Markdown 报告含 ASCII 图表，可在任意编辑器查看
+- HTML 报告使用 Chart.js 渲染交互式图表（饼图、柱状图、折线图）
+- 统计维度：总体概览、状态分布、优先级分布、每日趋势、负责人效能、热门标签
+- 默认输出到 `tasks/report-<period>.md` 或 `tasks/report-<period>.html`
+
+#### 16. 增强功能
 ```bash
 # 同步任务 README
 /task readme sync <任务ID|all> [--dry-run]

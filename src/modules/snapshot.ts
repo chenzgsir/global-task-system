@@ -46,7 +46,7 @@ export async function createTaskSnapshot(
   await fs.mkdir(snapshotDir, { recursive: true });
 
   const timestamp = nowUtcIso();
-  const filename = `${Date.now()}.json`;
+  const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.json`;
   const snapshotPath = path.join(snapshotDir, filename);
 
   const { steps, ...fmWithoutSteps } = frontMatter;

@@ -37,6 +37,10 @@ export class IndexManager {
     this.paths = taskPaths(workspaceRoot);
   }
 
+  getWorkspaceRoot(): string {
+    return this.root;
+  }
+
   async ensureLayout(): Promise<void> {
     await ensureDir(this.paths.activeDir);
     await ensureDir(this.paths.archivedDir);

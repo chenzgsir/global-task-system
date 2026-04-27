@@ -114,6 +114,22 @@
 - 新增5个 unlock 命令测试，全部98个测试通过，构建成功
 - 更新 DEVELOPMENT_PROGRESS.md、DELIVERY_REPORT.md 文档
 
-**验收结论**: 项目已完成所有开发任务（含V1.4.1锁管理与自动快照完善），达到验收标准，可以正式上线使用。
+**2026-04-27 V1.5.0 更新**:
+- 新增看板生成器 `src/modules/task-board.ts`，支持 `/task board` 命令
+  - 生成交互式 HTML 看板，支持按状态/负责人/优先级/标签分组
+  - 响应式布局，任务卡片展示优先级色标、截止日期、负责人、标签
+  - 前端状态筛选功能
+- 新增数据分析报告模块 `src/modules/task-report.ts`，支持 `/task report` 命令
+  - 支持 Markdown（含 ASCII 图表）和 HTML（含 Chart.js 交互图表）两种格式
+  - 统计维度：总体概览、状态分布、优先级分布、每日趋势、负责人效能、热门标签
+  - 支持 7d/30d/90d 三种统计周期
+- 更新 `src/commands/task-commands.ts`，集成 board 和 report 命令，更新 helpText 至 V1.5.0
+- 更新 `src/storage/index-manager.ts`，添加 `getWorkspaceRoot()` 公共方法
+- 修复 `src/modules/snapshot.ts` 快照文件名竞争条件：添加随机后缀避免同一毫秒创建的快照文件名冲突
+- 新增 `tests/task-board-report.test.ts`，10个测试全部通过
+- 更新 `README.md`、`docs/usage.md`、`DEVELOPMENT_PROGRESS.md`、`package.json` 版本号
+- 全部108个测试通过，构建成功
+
+**验收结论**: 项目已完成所有开发任务（含V1.5.0可视化看板与数据分析），达到验收标准，可以正式上线使用。
 交付人：主Agent Gangang
-交付时间：2026-04-27 08:58
+交付时间：2026-04-27 10:10
